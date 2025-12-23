@@ -1,0 +1,1612 @@
+import os
+import re
+import json
+from typing import Any
+from io import BytesIO
+from uuid import uuid4
+import threading
+from functools import wraps
+from datetime import datetime
+from dotenv import load_dotenv
+from openai import OpenAI
+from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for
+import math
+import requests
+import time
+import sqlite3
+from pypdf import PdfReader
+from authlib.integrations.flask_client import OAuth
+
+load_dotenv()
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 45 * 1024 * 1024  # 45MB
+app.secret_key = os.getenv("SECRET_KEY", "dev-secret-change-me")
+
+client = OpenAI()
+MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
+MEDS_MODEL = os.getenv("OPENAI_MEDS_MODEL", "gpt-4o-mini")
+
+HIGH_COST_THRESHOLD_MONTHLY_USD = 3500.0
+UNKNOWN_STRINGS = {"", "unknown", "n/a", "na", "?", "unsure", "none"}
+REQUESTS_SESSION = requests.Session()
+JOB_STORE: dict[str, dict[str, Any]] = {}
+JOB_LOCK = threading.Lock()
+
+OAUTH_REDIRECT_PATH = "/auth/callback"
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+OAUTH_REDIRECT_URL = os.getenv("OAUTH_REDIRECT_URL", "")
+
+oauth = OAuth(app)
+if GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET:
+    oauth.register(
+        name="google",
+        client_id=GOOGLE_CLIENT_ID,
+        client_secret=GOOGLE_CLIENT_SECRET,
+        server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+        authorize_params={"prompt": "select_account"},
+        api_base_url="https://www.googleapis.com/oauth2/v2/",
+        client_kwargs={"scope": "openid email profile"},
+    )
+
+SECTION_LAYOUT = [
+    "patient_demographics",
+    "address",
+    "payors",
+    "primary_diagnosis",
+    "secondary_diagnoses",
+    "mental_status",
+    "cognition",
+    "social_risk",
+    "oncology",
+    "oxygen_dependency",
+    "allergies",
+    "diet",
+    "polst_advance_directives",
+    "tubes",
+    "therapy_needs",
+    "fall_risk",
+    "dme",
+    "recent_labs_summary",
+    "recent_surgical_history",
+    "high_cost_medications",
+    "hazards",
+    "risks_red_flags",
+    "missing_info_questions",
+    "recommended_next_steps",
+    "low_confidence_or_possible_missed_items",
+]
+
+IMPLIED_FALL_KEYWORDS = [
+    "slipping from chair", "slipped from chair", "slid from chair", "slide from chair",
+    "found on floor", "loss of balance", "lob", "unwitnessed fall", "near fall",
+    "syncope", "dizzy", "dizziness", "orthostatic", "unsteady", "stumbled"
+]
+FACILITY_CONFIG_PATH = os.getenv("FACILITY_CONFIG_PATH", "facility_config.json")
+
+def load_facility_config() -> dict:
+    try:
+        with open(FACILITY_CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+            return cfg
+    except Exception as e:
+        raise RuntimeError(f"Failed to load facility config: {e}")
+
+def save_facility_config(cfg: dict) -> None:
+    with open(FACILITY_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+def max_oxygen_lpm() -> float:
+    return float(
+        FACILITY_CONFIG
+        .get("capabilities", {})
+        .get("max_oxygen_lpm_nc", 5.0)
+    )
+
+def high_cost_threshold() -> float:
+    return float(
+        FACILITY_CONFIG
+        .get("financial", {})
+        .get("high_cost_threshold_monthly_usd", HIGH_COST_THRESHOLD_MONTHLY_USD)
+    )
+
+FACILITY_CONFIG = load_facility_config()
+
+GEOCODE_CACHE_DB = os.getenv("GEOCODE_CACHE_DB", "geocode_cache.sqlite")
+REPORTS_DB = os.getenv("REPORTS_DB", "reports.sqlite")
+MED_COST_CACHE_DB = os.getenv("MED_COST_CACHE_DB", "med_cost_cache.sqlite")
+SERPAPI_KEY = os.getenv("SERPAPI_KEY", "")
+SERPAPI_RESULTS = int(os.getenv("SERPAPI_RESULTS", "5"))
+
+def init_geocode_cache():
+    with sqlite3.connect(GEOCODE_CACHE_DB) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS geocode_cache (
+                address TEXT PRIMARY KEY,
+                lat REAL,
+                lon REAL,
+                ts INTEGER
+            )
+        """)
+        conn.commit()
+
+def geocode_address(address: str):
+    if not address or norm_str(address) in ("unknown", "n/a", "na"):
+        return None
+
+    key = address.strip().lower()
+    try:
+        with sqlite3.connect(GEOCODE_CACHE_DB) as conn:
+            row = conn.execute(
+                "SELECT lat, lon FROM geocode_cache WHERE address=?",
+                (key,)
+            ).fetchone()
+            if row:
+                return {"lat": row[0], "lon": row[1]}
+    except sqlite3.Error as e:
+        app.logger.warning("Geocode cache read failed: %s", e)
+
+    headers = {"User-Agent": "SNFAdmissionsReviewer/1.0"}
+    try:
+        r = REQUESTS_SESSION.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": address, "format": "json", "limit": 1},
+            headers=headers,
+            timeout=20
+        )
+        r.raise_for_status()
+        data = r.json()
+    except requests.RequestException as e:
+        app.logger.warning("Geocode request failed: %s", e)
+        return None
+
+    if not data:
+        return None
+
+    lat, lon = float(data[0]["lat"]), float(data[0]["lon"])
+    try:
+        with sqlite3.connect(GEOCODE_CACHE_DB) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO geocode_cache VALUES (?, ?, ?, ?)",
+                (key, lat, lon, int(time.time()))
+            )
+            conn.commit()
+    except sqlite3.Error as e:
+        app.logger.warning("Geocode cache write failed: %s", e)
+    return {"lat": lat, "lon": lon}
+
+def haversine_miles(lat1, lon1, lat2, lon2):
+    R = 3958.7613
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dl/2)**2
+    return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1-a))
+
+init_geocode_cache()
+
+def init_reports_db():
+    with sqlite3.connect(REPORTS_DB) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_email TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                report_json TEXT NOT NULL
+            )
+        """)
+        conn.commit()
+
+init_reports_db()
+
+def init_med_cost_cache():
+    with sqlite3.connect(MED_COST_CACHE_DB) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS med_cost_cache (
+                normalized_name TEXT PRIMARY KEY,
+                result_json TEXT NOT NULL,
+                ts INTEGER NOT NULL
+            )
+        """)
+        conn.commit()
+
+init_med_cost_cache()
+
+def facility_address():
+    return FACILITY_CONFIG.get("address", "")
+
+def max_distance_miles():
+    return float(FACILITY_CONFIG.get("geo", {}).get("max_miles", 20))
+
+def login_required(view_func):
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        if not session.get("user"):
+            if request.path.startswith("/analyze"):
+                return jsonify({"error": "Authentication required"}), 401
+            return redirect(url_for("login"))
+        return view_func(*args, **kwargs)
+    return wrapper
+
+def current_user_email() -> str:
+    user = session.get("user") or {}
+    return user.get("email", "unknown")
+
+
+# -------------------------
+# Helpers
+# -------------------------
+def normalize_pdf_filename(filename: str) -> str:
+    root, _ext = os.path.splitext(filename or "upload.pdf")
+    root = re.sub(r"[^a-zA-Z0-9._-]+", "_", root).strip("._-")
+    if not root:
+        root = "upload"
+    return f"{root[:80]}.pdf"
+
+def norm_str(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+def is_unknown(value: str) -> bool:
+    return norm_str(value) in UNKNOWN_STRINGS
+
+def normalize_med_name(name: str) -> str:
+    s = (name or "").lower().strip()
+    s = s.replace("®", "").replace("™", "")
+    s = re.sub(r"[^a-z0-9\s\-]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+def extract_dollar_amounts(text: str) -> list[float]:
+    if not text:
+        return []
+    amounts = []
+    for m in re.findall(r"\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)", text):
+        try:
+            amounts.append(float(m.replace(",", "")))
+        except ValueError:
+            continue
+    return amounts
+
+def parse_lpm_value(lpm_text: str) -> float | None:
+    if not lpm_text:
+        return None
+    s = norm_str(lpm_text)
+    if "unknown" in s or s in ("n/a", "na", "?", "unsure"):
+        return None
+    if "room air" in s or s == "ra":
+        return 0.0
+    nums = re.findall(r"\d+(?:\.\d+)?", s)
+    if not nums:
+        return None
+    vals = [float(n) for n in nums]
+    return max(vals)
+
+def safe_json_load(s: str) -> dict:
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        return {}
+
+# -------------------------
+# Extraction schema (matches your v1 framework)
+# -------------------------
+ANALYSIS_SCHEMA = {
+    "name": "snf_admissions_review_v1_framework",
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "decision": {"type": "string", "enum": ["accept", "decline", "needs_review"]},
+            "score_0_100": {"type": "integer", "minimum": 0, "maximum": 100},
+            "one_sentence_summary": {"type": "string"},
+            "confidence_0_1": {"type": "number", "minimum": 0, "maximum": 1},
+
+            "patient_demographics": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "name": {"type": "string"},
+                    "age": {"type": ["integer", "null"]},
+                    "height": {"type": "string"},
+                    "weight": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["name", "age", "height", "weight", "evidence_quote"]
+            },
+
+            "address": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"raw": {"type": "string"}, "evidence_quote": {"type": "string"}},
+                "required": ["raw", "evidence_quote"]
+            },
+
+            "payors": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "primary": {"type": "string"},
+                    "primary_source_field": {"type": "string"},
+                    "primary_evidence_quote": {"type": "string"},
+                    "secondary": {"type": "string"},
+                    "secondary_source_field": {"type": "string"},
+                    "secondary_evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "primary", "primary_source_field", "primary_evidence_quote",
+                    "secondary", "secondary_source_field", "secondary_evidence_quote"
+                ]
+            },
+
+            "primary_diagnosis": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"diagnosis": {"type": "string"}, "evidence_quote": {"type": "string"}},
+                "required": ["diagnosis", "evidence_quote"]
+            },
+
+            "secondary_diagnoses": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"items": {"type": "array", "items": {"type": "string"}}, "evidence_quote": {"type": "string"}},
+                "required": ["items", "evidence_quote"]
+            },
+
+            "mental_status": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"summary": {"type": "string"}, "evidence_quote": {"type": "string"}},
+                "required": ["summary", "evidence_quote"]
+            },
+
+            "cognition": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "ao_x": {"type": "string"},
+                    "capacity_concerns": {"type": "string"},
+                    "dpoa_present": {"type": "string"},
+                    "decision_maker": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["ao_x", "capacity_concerns", "dpoa_present", "decision_maker", "evidence_quote"]
+            },
+
+            "social_risk": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "homelessness": {"type": "string"},
+                    "hoarding": {"type": "string"},
+                    "aps_open_case": {"type": "string"},
+                    "caregiver_support": {"type": "string"},
+                    "home_safety_concerns": {"type": "string"},
+                    "psychosocial_notes": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "homelessness", "hoarding", "aps_open_case",
+                    "caregiver_support", "home_safety_concerns",
+                    "psychosocial_notes", "evidence_quote"
+                ]
+            },
+
+            "oncology": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "history_of_cancer": {"type": "string"},
+                    "active_chemo": {"type": "string"},
+                    "active_radiation": {"type": "string"},
+                    "oncology_meds": {"type": "array", "items": {"type": "string"}},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["history_of_cancer", "active_chemo", "active_radiation", "oncology_meds", "evidence_quote"]
+            },
+
+            "oxygen_dependency": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "uses_oxygen": {"type": "string"},
+                    "liters_per_min": {"type": "string"},
+                    "delivery_method": {"type": "string"},
+                    "cpap_or_bipap": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["uses_oxygen", "liters_per_min", "delivery_method", "cpap_or_bipap", "evidence_quote"]
+            },
+
+            "allergies": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "allergen": {"type": "string"},
+                        "reaction": {"type": "string"},
+                        "severity": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "evidence_quote": {"type": "string"}
+                    },
+                    "required": ["allergen", "reaction", "severity", "evidence_quote"]
+                }
+            },
+
+            "diet": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "diet_order": {"type": "string"},
+                    "texture_or_consistency": {"type": "string"},
+                    "feeding_assistance": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["diet_order", "texture_or_consistency", "feeding_assistance", "evidence_quote"]
+            },
+
+            "polst_advance_directives": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "code_status": {"type": "string"},
+                    "polst_present": {"type": "string"},
+                    "advance_directive": {"type": "string"},
+                    "healthcare_decision_maker": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "code_status", "polst_present", "advance_directive",
+                    "healthcare_decision_maker", "evidence_quote"
+                ]
+            },
+
+            "tubes": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "ng_tube": {"type": "string"},
+                    "og_tube": {"type": "string"},
+                    "g_tube": {"type": "string"},
+                    "other_devices": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["ng_tube", "og_tube", "g_tube", "other_devices", "evidence_quote"]
+            },
+
+            "therapy_needs": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "pt": {"type": "string"},
+                    "ot": {"type": "string"},
+                    "st": {"type": "string"},
+                    "pt_function_level": {"type": "string"},
+                    "ot_function_level": {"type": "string"},
+                    "st_function_level": {"type": "string"},
+                    "participation": {"type": "string"},
+                    "reason_for_snf": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "pt", "ot", "st",
+                    "pt_function_level", "ot_function_level", "st_function_level",
+                    "participation", "reason_for_snf", "evidence_quote"
+                ]
+            },
+
+            "fall_risk": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string"},
+                    "details": {"type": "string"},
+                    "assist_device": {"type": "string"},
+                    "recent_falls_last_3_months": {"type": "string"},
+                    "injury_from_fall": {"type": "string"},
+                    "implied_fall_evidence": {"type": "array", "items": {"type": "string"}},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "status", "details", "assist_device",
+                    "recent_falls_last_3_months", "injury_from_fall",
+                    "implied_fall_evidence", "evidence_quote"
+                ]
+            },
+
+            "dme": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "current_dme": {"type": "array", "items": {"type": "string"}},
+                    "needs_dme_at_snf": {"type": "array", "items": {"type": "string"}},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": ["current_dme", "needs_dme_at_snf", "evidence_quote"]
+            },
+
+            "recent_labs_summary": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"summary": {"type": "string"}, "evidence_quote": {"type": "string"}},
+                "required": ["summary", "evidence_quote"]
+            },
+
+            "recent_surgical_history": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"summary": {"type": "string"}, "evidence_quote": {"type": "string"}},
+                "required": ["summary", "evidence_quote"]
+            },
+
+            "med_cost_status": {"type": "string", "enum": ["unknown", "provided"]},
+            "medications": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "name": {"type": "string"},
+                        "dose": {"type": "string"},
+                        "frequency": {"type": "string"},
+                        "route": {"type": "string"},
+                        "high_cost_risk": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "notes": {"type": "string"},
+                        "evidence_quote": {"type": "string"}
+                    },
+                    "required": ["name", "dose", "frequency", "route", "high_cost_risk", "complexity", "notes", "evidence_quote"]
+                }
+            },
+
+            "hazards": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "hazard": {"type": "string"},
+                        "severity": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "evidence_quote": {"type": "string"}
+                    },
+                    "required": ["hazard", "severity", "evidence_quote"]
+                }
+            },
+
+            "risks_red_flags": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "item": {"type": "string"},
+                        "severity": {"type": "string", "enum": ["low", "medium", "high"]}
+                    },
+                    "required": ["item", "severity"]
+                }
+            },
+
+            "missing_info_questions": {"type": "array", "items": {"type": "string"}},
+            "recommended_next_steps": {"type": "array", "items": {"type": "string"}},
+            "low_confidence_or_possible_missed_items": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": [
+            "decision", "score_0_100", "one_sentence_summary", "confidence_0_1",
+            "patient_demographics", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
+            "mental_status", "cognition", "social_risk", "oncology", "oxygen_dependency",
+            "allergies", "diet", "polst_advance_directives", "tubes", "therapy_needs", "fall_risk",
+            "dme", "recent_labs_summary", "recent_surgical_history",
+            "med_cost_status", "medications",
+            "hazards", "risks_red_flags",
+            "missing_info_questions", "recommended_next_steps",
+            "low_confidence_or_possible_missed_items"
+        ]
+    }
+}
+
+# -------------------------
+# Med-cost estimator schema (ChatGPT approach)
+# Uses general knowledge to estimate monthly cost range and uncertainty.
+# -------------------------
+MED_COST_SCHEMA = {
+    "name": "med_monthly_cost_estimator_v1",
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "results": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "input_name": {"type": "string"},
+                        "normalized_name": {"type": "string"},
+                        "estimated_monthly_cost_low_usd": {"type": "number", "minimum": 0},
+                        "estimated_monthly_cost_high_usd": {"type": "number", "minimum": 0},
+                        "uncertainty": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "needs_manual_price_check": {"type": "boolean"},
+                        "rationale": {"type": "string"}
+                    },
+                    "required": [
+                        "input_name", "normalized_name",
+                        "estimated_monthly_cost_low_usd", "estimated_monthly_cost_high_usd",
+                        "uncertainty", "needs_manual_price_check", "rationale"
+                    ]
+                }
+            }
+        },
+        "required": ["results"]
+    }
+}
+
+MEDS_ONLY_SCHEMA = {
+    "name": "medication_extractor_v1",
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "medications": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "name": {"type": "string"},
+                        "dose": {"type": "string"},
+                        "frequency": {"type": "string"},
+                        "route": {"type": "string"},
+                        "high_cost_risk": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "notes": {"type": "string"},
+                        "evidence_quote": {"type": "string"}
+                    },
+                    "required": [
+                        "name", "dose", "frequency", "route",
+                        "high_cost_risk", "complexity", "notes", "evidence_quote"
+                    ]
+                }
+            }
+        },
+        "required": ["medications"]
+    }
+}
+
+def get_pdf_page_count(pdf_bytes: bytes) -> int | None:
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes))
+        return len(reader.pages)
+    except Exception as e:
+        app.logger.warning("Failed to read PDF page count: %s", e)
+        return None
+
+def merge_med_lists(primary: list[dict[str, Any]], secondary: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged = []
+    seen = set()
+
+    def key_for(m: dict[str, Any]) -> str:
+        name = normalize_med_name(m.get("name", ""))
+        dose = norm_str(m.get("dose", ""))
+        route = norm_str(m.get("route", ""))
+        freq = norm_str(m.get("frequency", ""))
+        return "|".join([name, dose, route, freq])
+
+    for src in (primary, secondary):
+        for m in src or []:
+            k = key_for(m)
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            merged.append(m)
+    return merged
+
+def extract_meds_for_range(file_id: str, start: int, end: int, retries: int = 2) -> list[dict[str, Any]]:
+    system = (
+        "You are extracting medications from a referral PDF.\n"
+        "Return ALL meds found in the specified pages only.\n"
+        "Include inpatient, home, discharge, infusion, and specialty meds.\n"
+        "If any field is missing, use 'unknown' rather than omitting.\n"
+        "If cost risk or complexity is unclear, set to 'low'.\n"
+        "Always include an evidence_quote with a short quote and page number if visible.\n"
+        "Return JSON only matching the schema."
+    )
+    user_text = f"Extract medications from pages {start}-{end} only."
+
+    attempt = 0
+    while attempt <= retries:
+        try:
+            resp = client.responses.create(
+                model=MEDS_MODEL,
+                input=[
+                    {"role": "system", "content": [{"type": "input_text", "text": system}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": user_text},
+                            {"type": "input_file", "file_id": file_id},
+                        ],
+                    },
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": MEDS_ONLY_SCHEMA["name"],
+                        "schema": MEDS_ONLY_SCHEMA["schema"],
+                        "strict": True
+                    }
+                },
+                temperature=0.1
+            )
+            chunk = safe_json_load(resp.output_text)
+            return chunk.get("medications", []) or []
+        except Exception as e:
+            attempt += 1
+            app.logger.warning("Meds extraction failed for pages %s-%s (attempt %s): %s", start, end, attempt, e)
+            if attempt > retries:
+                return []
+            time.sleep(8 * attempt)
+
+    return []
+
+def extract_meds_by_page_ranges(file_id: str, page_count: int, chunk_size: int = 12, throttle_s: float = 2.0) -> list[dict[str, Any]]:
+    meds: list[dict[str, Any]] = []
+    if page_count <= 0:
+        return meds
+
+    for start in range(1, page_count + 1, chunk_size):
+        end = min(page_count, start + chunk_size - 1)
+        meds.extend(extract_meds_for_range(file_id, start, end, retries=2))
+        time.sleep(throttle_s)
+
+    return meds
+def estimate_med_costs_with_openai(meds: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """
+    Returns mapping normalized_name -> estimation dict.
+    Only sends med-level info (no PHI).
+    """
+    items = []
+    for m in meds:
+        nm = (m.get("name") or "").strip()
+        if not nm:
+            continue
+        items.append({
+            "name": nm,
+            "dose": (m.get("dose") or "").strip(),
+            "route": (m.get("route") or "").strip(),
+            "frequency": (m.get("frequency") or "").strip()
+        })
+
+    if not items:
+        return {}
+
+    system = (
+        "You are a pharmacy utilization reviewer for SNF admissions.\n"
+        "Task: estimate MONTHLY medication cost range in USD using general knowledge.\n"
+        "Do NOT browse the internet. Do NOT claim certainty when unsure.\n"
+        "Rules:\n"
+        "- Provide a low/high estimate. If you cannot estimate, set wide range and uncertainty=high.\n"
+        "- If you are uncertain OR it's likely specialty/rare/gene/cell/chemo/biologic, set needs_manual_price_check=true.\n"
+        "- If it's clearly common generic, uncertainty can be low and needs_manual_price_check=false.\n"
+        "- Use normalized_name as a cleaned lowercased drug name.\n"
+        "Return JSON only matching the schema."
+    )
+
+    resp = client.responses.create(
+        model=MODEL,
+        input=[
+            {"role": "system", "content": [{"type": "input_text", "text": system}]},
+            {"role": "user", "content": [{"type": "input_text", "text": json.dumps({"medications": items})}]}
+        ],
+        text={
+            "format": {
+                "type": "json_schema",
+                "name": MED_COST_SCHEMA["name"],
+                "schema": MED_COST_SCHEMA["schema"],
+                "strict": True
+            }
+        },
+        temperature=0.1
+    )
+
+    out = safe_json_load(resp.output_text)
+    mapping: dict[str, dict[str, Any]] = {}
+    for r in out.get("results", []) or []:
+        key = normalize_med_name(r.get("normalized_name") or r.get("input_name") or "")
+        if not key:
+            continue
+        mapping[key] = r
+    return mapping
+
+def serpapi_search_costs(med_name: str) -> dict[str, Any] | None:
+    if not SERPAPI_KEY or not med_name:
+        return None
+
+    normalized = normalize_med_name(med_name)
+    if not normalized:
+        return None
+
+    with sqlite3.connect(MED_COST_CACHE_DB) as conn:
+        row = conn.execute(
+            "SELECT result_json FROM med_cost_cache WHERE normalized_name=?",
+            (normalized,)
+        ).fetchone()
+        if row:
+            try:
+                return json.loads(row[0])
+            except json.JSONDecodeError:
+                pass
+
+    query = f"{med_name} monthly cost"
+    try:
+        resp = REQUESTS_SESSION.get(
+            "https://serpapi.com/search.json",
+            params={
+                "engine": "google",
+                "q": query,
+                "api_key": SERPAPI_KEY,
+                "num": SERPAPI_RESULTS,
+            },
+            timeout=20
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except requests.RequestException as e:
+        app.logger.warning("SerpAPI request failed for %s: %s", med_name, e)
+        return None
+
+    texts = []
+    for item in (data.get("organic_results") or [])[:SERPAPI_RESULTS]:
+        texts.append(item.get("snippet", ""))
+        texts.append(item.get("title", ""))
+    raw = " ".join(t for t in texts if t)
+    amounts = extract_dollar_amounts(raw)
+    if not amounts:
+        return None
+
+    low = min(amounts)
+    high = max(amounts)
+    uncertainty = "high" if len(amounts) < 2 else "medium"
+    result = {
+        "input_name": med_name,
+        "normalized_name": normalized,
+        "estimated_monthly_cost_low_usd": low,
+        "estimated_monthly_cost_high_usd": high,
+        "uncertainty": uncertainty,
+        "needs_manual_price_check": True,
+        "rationale": "Estimated from SerpAPI Google snippets; verify with contract pricing."
+    }
+
+    with sqlite3.connect(MED_COST_CACHE_DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO med_cost_cache VALUES (?, ?, ?)",
+            (normalized, json.dumps(result), int(time.time()))
+        )
+        conn.commit()
+
+    return result
+
+def estimate_med_costs_with_serpapi(meds: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    results: dict[str, dict[str, Any]] = {}
+    for m in meds:
+        name = (m.get("name") or "").strip()
+        if not name:
+            continue
+        est = serpapi_search_costs(name)
+        if not est:
+            continue
+        key = normalize_med_name(est.get("normalized_name") or name)
+        if key:
+            results[key] = est
+    return results
+
+def apply_med_cost_flags(data: dict) -> None:
+    meds = data.get("medications", []) or []
+    if not meds:
+        data["med_cost_status"] = "unknown"
+        return
+    cost_map = estimate_med_costs_with_serpapi(meds)
+    if len(cost_map) < len(meds):
+        fallback = estimate_med_costs_with_openai(meds)
+        cost_map.update({k: v for k, v in fallback.items() if k not in cost_map})
+
+    high_cost_found = False
+
+    for m in meds:
+        key = normalize_med_name(m.get("name", ""))
+        if not key:
+            continue
+
+        est = cost_map.get(key)
+        if not est:
+            # Safety net: if model didn't return an entry, do not silently "low"
+            if m.get("high_cost_risk") == "low":
+                m["high_cost_risk"] = "medium"
+            m["notes"] = (m.get("notes", "") + " | Cost estimate missing → manual price check recommended.").strip(" |")
+            continue
+
+        low = float(est["estimated_monthly_cost_low_usd"])
+        high = float(est["estimated_monthly_cost_high_usd"])
+        needs_check = bool(est["needs_manual_price_check"])
+        unc = est["uncertainty"]
+        rationale = est["rationale"]
+
+        # Flagging rule: anything > threshold/mo => high
+        if high >= high_cost_threshold():
+            m["high_cost_risk"] = "high"
+            high_cost_found = True
+        else:
+            # If uncertainty high or manual check requested, keep at least medium
+            if needs_check or unc in ("high",):
+                if m.get("high_cost_risk") == "low":
+                    m["high_cost_risk"] = "medium"
+
+        # Attach estimate into notes (for UI visibility + auditing)
+        m["notes"] = (m.get("notes", "") + f" | Est monthly cost: ${low:,.0f}-${high:,.0f} (uncertainty={unc}, manual_check={needs_check}) | {rationale}").strip(" |")
+
+    # reflect whether costs were "provided" (they weren’t—this is estimated)
+    data["med_cost_status"] = "unknown"
+
+def derive_risks_and_decision(data: dict) -> dict:
+    max_distance = max_distance_miles()
+    red_flags = []
+    hard_stops = []
+
+    distance_status = "unknown"
+    address_raw = (data.get("address", {}) or {}).get("raw", "")
+    fac_addr = facility_address()
+
+    if address_raw and fac_addr:
+        pat = geocode_address(address_raw)
+        fac = geocode_address(fac_addr)
+        if pat and fac:
+            miles = haversine_miles(
+                fac["lat"], fac["lon"],
+                pat["lat"], pat["lon"]
+            )
+            distance_status = f"{miles:.1f}_miles"
+            if miles > max_distance:
+                red_flags.append(
+                    f"Patient lives ~{miles:.1f} miles away "
+                    f"(>{max_distance} mile radius)."
+                )
+        else:
+            red_flags.append("Unable to geocode address to confirm distance.")
+    else:
+        red_flags.append("Patient address missing or facility address not configured.")
+
+    # Oxygen hard stop
+    oxy = data.get("oxygen_dependency", {}) or {}
+    uses_o2 = norm_str(oxy.get("uses_oxygen", ""))
+    lpm_val = parse_lpm_value(oxy.get("liters_per_min", ""))
+    method = norm_str(oxy.get("delivery_method", ""))
+
+    if uses_o2 in ("yes", "true", "y"):
+        if lpm_val is None:
+            red_flags.append("Oxygen use indicated but LPM is unclear.")
+        else:
+            if lpm_val > max_oxygen_lpm():
+                hard_stops.append(f"Oxygen requirement appears > {max_oxygen_lpm()} LPM (facility limit).")
+            elif method and method != "unknown" and "nasal" not in method and "nc" not in method:
+                red_flags.append(f"Oxygen delivery method is '{oxy.get('delivery_method')}', verify facility capability.")
+    elif uses_o2 in ("unknown", ""):
+        red_flags.append("Oxygen status unclear/unknown.")
+
+    cpap_bipap = norm_str(oxy.get("cpap_or_bipap", ""))
+    if cpap_bipap and cpap_bipap not in ("none", "no", "unknown"):
+        red_flags.append(f"CPAP/BiPAP noted ('{oxy.get('cpap_or_bipap')}') — verify staffing/equipment support.")
+
+    # Medicaid / long-term stay risk signals
+    primary = norm_str((data.get("payors", {}) or {}).get("primary", ""))
+    secondary = norm_str((data.get("payors", {}) or {}).get("secondary", ""))
+    has_medicaid = ("medicaid" in primary) or ("medicaid" in secondary)
+
+    social = data.get("social_risk", {}) or {}
+    homelessness = norm_str(social.get("homelessness", ""))
+    hoarding = norm_str(social.get("hoarding", ""))
+    aps = norm_str(social.get("aps_open_case", ""))
+    caregiver = norm_str(social.get("caregiver_support", ""))
+    home_safety = norm_str(social.get("home_safety_concerns", ""))
+
+    discharge_barriers = False
+    if not is_unknown(homelessness) and homelessness not in ("no",):
+        discharge_barriers = True
+        red_flags.append("Homelessness / unstable housing noted (discharge barrier).")
+    if not is_unknown(hoarding) and hoarding not in ("no",):
+        discharge_barriers = True
+        red_flags.append("Hoarding concerns noted (discharge barrier).")
+    if not is_unknown(aps) and aps not in ("no",):
+        discharge_barriers = True
+        red_flags.append("Open APS case noted (discharge barrier).")
+    if caregiver in ("none", "no", "unknown", ""):
+        red_flags.append("Caregiver support unclear or absent; discharge may be difficult.")
+        discharge_barriers = True
+    if not is_unknown(home_safety) and home_safety not in ("no",):
+        discharge_barriers = True
+        red_flags.append("Home safety concerns noted (discharge barrier).")
+
+    # Oncology red flags
+    onc = data.get("oncology", {}) or {}
+    active_chemo = norm_str(onc.get("active_chemo", ""))
+    active_rad = norm_str(onc.get("active_radiation", ""))
+    if not is_unknown(active_chemo) and active_chemo not in ("no",):
+        red_flags.append("Active chemotherapy noted (major red flag).")
+    if not is_unknown(active_rad) and active_rad not in ("no",):
+        red_flags.append("Active radiation therapy noted (major red flag).")
+
+    # Fall risk + implied falls
+    fall = data.get("fall_risk", {}) or {}
+    fall_status = norm_str(fall.get("status", ""))
+    implied = fall.get("implied_fall_evidence", []) or []
+    details = norm_str(fall.get("details", ""))
+
+    implied_norm = {norm_str(x) for x in implied}
+    for k in IMPLIED_FALL_KEYWORDS:
+        if k in details and k not in implied_norm:
+            implied.append(k)
+
+    if implied and fall_status in ("low", "unknown", ""):
+        fall_status = "moderate"
+        red_flags.append("Implied fall event language detected (e.g., slipped/slid/found on floor).")
+
+    if fall_status == "high":
+        red_flags.append("High fall risk.")
+    elif fall_status in ("moderate", "medium"):
+        red_flags.append("Moderate fall risk.")
+    elif fall_status in ("unknown", ""):
+        red_flags.append("Fall risk unclear/unknown.")
+
+    # Meds financial risk
+    meds = data.get("medications", []) or []
+    any_high_cost = any(m.get("high_cost_risk") == "high" for m in meds)
+    any_high_complex = any(m.get("complexity") == "high" for m in meds)
+    if any_high_cost:
+        red_flags.append(f"Medication estimated monthly cost exceeds ${high_cost_threshold():,.0f} (verify pricing/coverage).")
+    if any_high_complex:
+        red_flags.append("High medication complexity flagged (admin burden/monitoring).")
+
+    # Derived buckets
+    safety_risk = "low"
+    if hard_stops:
+        safety_risk = "high"
+    else:
+        if fall_status == "high":
+            safety_risk = "high"
+        elif fall_status in ("moderate", "medium") or "oxygen" in " ".join(red_flags).lower():
+            safety_risk = "medium"
+
+    financial_risk = "low"
+    if any_high_cost:
+        financial_risk = "high"
+    elif any_high_complex:
+        financial_risk = "medium"
+
+    long_term_stay_risk = "low"
+    if has_medicaid and discharge_barriers:
+        long_term_stay_risk = "high"
+    elif has_medicaid or discharge_barriers:
+        long_term_stay_risk = "medium"
+
+    # Final decision
+    if hard_stops:
+        final_decision = "decline"
+    else:
+        major = any([
+            any_high_cost,
+            discharge_barriers,
+            has_medicaid,
+            active_chemo not in ("no", "none", "unknown", ""),
+            active_rad not in ("no", "none", "unknown", ""),
+            fall_status in ("high", "moderate", "medium"),
+            "oxygen" in " ".join(red_flags).lower(),
+        ])
+        final_decision = "needs_review" if major else "accept"
+
+    # Score
+    score = 100
+    if any_high_cost:
+        score -= 18
+    if any_high_complex:
+        score -= 8
+    if fall_status == "high":
+        score -= 25
+    if fall_status in ("moderate", "medium"):
+        score -= 15
+    if discharge_barriers:
+        score -= 15
+    if has_medicaid:
+        score -= 10
+    if not is_unknown(active_chemo) and active_chemo not in ("no",):
+        score -= 20
+    if not is_unknown(active_rad) and active_rad not in ("no",):
+        score -= 15
+    if uses_o2 in ("yes", "true", "y") and lpm_val is None:
+        score -= 8
+    score = max(0, min(100, score))
+
+    reasons = []
+    if hard_stops:
+        reasons.extend(hard_stops)
+    if any_high_cost:
+        reasons.append(f"At least one medication estimated > ${high_cost_threshold():,.0f}/month; must verify contract/coverage.")
+    if has_medicaid:
+        reasons.append("Medicaid present; higher long-term stay probability.")
+    if discharge_barriers:
+        reasons.append("Psychosocial/discharge barriers noted (may prolong LOS).")
+    if fall_status in ("high", "moderate", "medium"):
+        reasons.append(f"Fall risk: {fall_status}.")
+    if (not is_unknown(active_chemo) and active_chemo not in ("no",)) or (not is_unknown(active_rad) and active_rad not in ("no",)):
+        reasons.append("Active oncology treatment noted; verify capability and coverage.")
+    if cpap_bipap and cpap_bipap not in ("none", "no", "unknown"):
+        reasons.append("CPAP/BiPAP noted; confirm staffing/equipment support.")
+
+    return {
+        "derived": {
+            "distance_status": distance_status,
+            "safety_risk": safety_risk,
+            "financial_risk": financial_risk,
+            "long_term_stay_risk": long_term_stay_risk,
+            "red_flags": red_flags,
+            "hard_stops": hard_stops,
+        },
+        "final_decision": final_decision,
+        "final_score_0_100": score,
+        "policy_reasons": reasons,
+    }
+
+def add_missing_info_questions(data: dict) -> None:
+    questions = data.get("missing_info_questions")
+    if not isinstance(questions, list):
+        questions = []
+
+    tubes = data.get("tubes", {}) or {}
+    ng_status = norm_str(tubes.get("ng_tube", ""))
+    evidence = norm_str(tubes.get("evidence_quote", ""))
+    ng_mentions = "ng tube" in evidence or "nasogastric" in evidence
+    ng_clamp = any(k in evidence for k in ("clamp", "clamped", "remove", "removal", "discontinue", "dc"))
+    if ng_mentions and (ng_clamp or is_unknown(ng_status) or ng_status in ("yes", "y", "true")):
+        q = "Ask the case manager if the patient still has an NG tube in place."
+        if q not in questions:
+            questions.append(q)
+
+    data["missing_info_questions"] = questions
+
+def update_job(job_id: str, **updates: Any) -> None:
+    with JOB_LOCK:
+        job = JOB_STORE.get(job_id)
+        if not job:
+            return
+        job.update(updates)
+
+def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: str) -> None:
+    try:
+        update_job(job_id, status="running", progress=5, message="Uploading PDF")
+        safe_name = normalize_pdf_filename(filename)
+        uploaded = client.files.create(
+            file=(safe_name, BytesIO(pdf_bytes), "application/pdf"),
+            purpose="user_data"
+        )
+        file_id = uploaded.id
+        page_count = get_pdf_page_count(pdf_bytes)
+
+        update_job(job_id, progress=18, message="Extracting structured data")
+        facility_profile = (
+            f"Single SNF. Hard oxygen limit: max {max_oxygen_lpm()} LPM via nasal cannula. "
+            "Distance evaluation not implemented yet; still extract patient address. "
+            "Primary diagnosis MUST be the reason for CURRENT hospitalization (not PMH). "
+            "Extract exact payers from 'Primary Visit Coverage' and 'Secondary Visit Coverage' (or equivalent). "
+            f"Medication high-cost rule: flag meds if estimated monthly cost exceeds ${high_cost_threshold():,.0f}/month; "
+            "costs are estimates and require manual verification."
+        )
+
+        system_text = (
+            "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
+            "The PDF may be long; you MUST scan the entire document.\n"
+            "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
+            "PRIMARY DIAGNOSIS:\n"
+            "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
+            "- Do NOT use PMH as the primary diagnosis.\n\n"
+            "PAYERS (EXACT):\n"
+            "- Copy payer names EXACTLY as written under coverage fields.\n"
+            "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
+            "MEDICATIONS (DO NOT MISS):\n"
+            "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
+            "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
+            "- Do NOT estimate prices here; the app will estimate in a second step.\n\n"
+            "FALL RISK:\n"
+            "- Include implied fall language (slipping/sliding from chair, found on floor, loss of balance, dizziness/orthostatics).\n\n"
+            "OXYGEN:\n"
+            "- Extract liters/min and delivery method; include CPAP/BiPAP if noted.\n\n"
+            "SOCIAL / DISCHARGE RISK:\n"
+            "- Flag homelessness, hoarding, APS, lack of caregiver support, unsafe home.\n\n"
+            "ONCOLOGY:\n"
+            "- Capture active chemotherapy or radiation explicitly.\n\n"
+            "EVIDENCE:\n"
+            "- For every evidence_quote, include a short quote and page number if visible.\n\n"
+            "Return ONLY valid JSON matching the schema."
+        )
+
+        resp = client.responses.create(
+            model=MODEL,
+            input=[
+                {"role": "system", "content": [{"type": "input_text", "text": system_text}]},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": f"Facility profile:\n{facility_profile}"},
+                        {"type": "input_file", "file_id": file_id},
+                    ],
+                },
+            ],
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": ANALYSIS_SCHEMA["name"],
+                    "schema": ANALYSIS_SCHEMA["schema"],
+                    "strict": True
+                }
+            },
+            temperature=0.2
+        )
+
+        data = safe_json_load(resp.output_text)
+        if not data:
+            raise RuntimeError("Model returned non-JSON output")
+
+        if page_count:
+            update_job(job_id, progress=30, message="Deep scan for medications")
+            chunked = []
+            chunk_size = int(os.getenv("MEDS_CHUNK_SIZE", "12"))
+            throttle_s = float(os.getenv("MEDS_THROTTLE_SECONDS", "2"))
+            total_chunks = max(1, (page_count + chunk_size - 1) // chunk_size)
+            for idx, start in enumerate(range(1, page_count + 1, chunk_size), start=1):
+                end = min(page_count, start + chunk_size - 1)
+                update_job(job_id, progress=30 + int((idx / total_chunks) * 40), message=f"Scanning meds pages {start}-{end}")
+                chunked.extend(extract_meds_for_range(file_id, start, end, retries=2))
+                time.sleep(throttle_s)
+            data["medications"] = merge_med_lists(data.get("medications", []), chunked)
+
+        add_missing_info_questions(data)
+
+        update_job(job_id, progress=75, message="Estimating medication costs")
+        apply_med_cost_flags(data)
+
+        update_job(job_id, progress=90, message="Deriving decision memo")
+        derived = derive_risks_and_decision(data)
+        data.update({
+            "final_decision": derived["final_decision"],
+            "final_score_0_100": derived["final_score_0_100"],
+            "policy_reasons": derived["policy_reasons"],
+            "derived": derived["derived"],
+            "section_layout": SECTION_LAYOUT,
+            "max_oxygen_lpm": max_oxygen_lpm(),
+            "high_cost_threshold_monthly_usd": high_cost_threshold()
+        })
+
+        with sqlite3.connect(REPORTS_DB) as conn:
+            conn.execute(
+                "INSERT INTO reports (user_email, created_at, report_json) VALUES (?, ?, ?)",
+                (user_email, int(time.time()), json.dumps(data))
+            )
+            conn.commit()
+
+        update_job(job_id, status="done", progress=100, message="Complete", result=data)
+    except Exception as e:
+        update_job(job_id, status="error", error=str(e))
+
+def stream_job(job_id: str):
+    last_progress = -1
+    while True:
+        with JOB_LOCK:
+            job = JOB_STORE.get(job_id)
+            if not job:
+                yield "event: error\ndata: Job not found\n\n"
+                return
+            status = job.get("status", "pending")
+            progress = job.get("progress", 0)
+            message = job.get("message", "")
+            result = job.get("result")
+            error = job.get("error")
+
+        if progress != last_progress:
+            payload = json.dumps({"progress": progress, "message": message})
+            yield f"event: progress\ndata: {payload}\n\n"
+            last_progress = progress
+
+        if status == "done":
+            yield f"event: result\ndata: {json.dumps(result)}\n\n"
+            return
+        if status == "error":
+            yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
+            return
+
+        time.sleep(0.6)
+
+# -------------------------
+# Routes
+# -------------------------
+@app.get("/")
+@login_required
+def index():
+    return render_template(
+        "index.html",
+        section_layout=SECTION_LAYOUT,
+        max_oxygen_lpm=max_oxygen_lpm(),
+        high_cost_threshold=high_cost_threshold(),
+    )
+
+@app.post("/analyze")
+@login_required
+def analyze():
+    if "report" not in request.files:
+        return jsonify({"error": "Missing file field 'report'"}), 400
+
+    f = request.files["report"]
+    if not f.filename:
+        return jsonify({"error": "No file selected"}), 400
+
+    if not f.filename.lower().endswith(".pdf"):
+        return jsonify({"error": "Please upload a PDF file (.pdf)."}), 400
+
+    safe_name = normalize_pdf_filename(f.filename)
+    pdf_bytes = f.read()
+    if not pdf_bytes:
+        return jsonify({"error": "Uploaded file is empty"}), 400
+
+    uploaded = client.files.create(
+        file=(safe_name, BytesIO(pdf_bytes), "application/pdf"),
+        purpose="user_data"
+    )
+    file_id = uploaded.id
+    page_count = get_pdf_page_count(pdf_bytes)
+
+    facility_profile = (
+        f"Single SNF. Hard oxygen limit: max {max_oxygen_lpm()} LPM via nasal cannula. "
+        "Distance evaluation not implemented yet; still extract patient address. "
+        "Primary diagnosis MUST be the reason for CURRENT hospitalization (not PMH). "
+        "Extract exact payers from 'Primary Visit Coverage' and 'Secondary Visit Coverage' (or equivalent). "
+        f"Medication high-cost rule: flag meds if estimated monthly cost exceeds ${high_cost_threshold():,.0f}/month; "
+        "costs are estimates and require manual verification."
+    )
+
+    system_text = (
+        "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
+        "The PDF may be long; you MUST scan the entire document.\n"
+        "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
+        "PRIMARY DIAGNOSIS:\n"
+        "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
+        "- Do NOT use PMH as the primary diagnosis.\n\n"
+        "PAYERS (EXACT):\n"
+        "- Copy payer names EXACTLY as written under coverage fields.\n"
+        "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
+        "MEDICATIONS (DO NOT MISS):\n"
+        "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
+        "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
+        "- Do NOT estimate prices here; the app will estimate in a second step.\n\n"
+        "FALL RISK:\n"
+        "- Include implied fall language (slipping/sliding from chair, found on floor, loss of balance, dizziness/orthostatics).\n\n"
+        "OXYGEN:\n"
+        "- Extract liters/min and delivery method; include CPAP/BiPAP if noted.\n\n"
+        "THERAPY FUNCTION:\n"
+        "- For PT/OT/ST, include current functional level if stated (e.g., max assist, mod assist, min assist, SBA, independent).\n\n"
+        "DIET / FEEDING:\n"
+        "- Note diet/texture and whether feeding assistance is required.\n\n"
+        "TUBES / DEVICES:\n"
+        "- Extract NG/OG/G tubes and other devices with a specific evidence quote.\n\n"
+        "SOCIAL / DISCHARGE RISK:\n"
+        "- Flag homelessness, hoarding, APS, lack of caregiver support, unsafe home.\n\n"
+        "ONCOLOGY:\n"
+        "- Capture active chemotherapy or radiation explicitly.\n\n"
+        "SURGICAL HISTORY:\n"
+        "- Summarize surgeries from the past 12 months only.\n\n"
+        "EVIDENCE:\n"
+        "- For every evidence_quote, include a short quote and page number if visible.\n\n"
+        "Return ONLY valid JSON matching the schema."
+    )
+
+    try:
+        resp = client.responses.create(
+            model=MODEL,
+            input=[
+                {"role": "system", "content": [{"type": "input_text", "text": system_text}]},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": f"Facility profile:\n{facility_profile}"},
+                        {"type": "input_file", "file_id": file_id},
+                    ],
+                },
+            ],
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": ANALYSIS_SCHEMA["name"],
+                    "schema": ANALYSIS_SCHEMA["schema"],
+                    "strict": True
+                }
+            },
+            temperature=0.2
+        )
+    except Exception as e:
+        app.logger.exception("OpenAI analysis failed")
+        return jsonify({"error": "Model request failed", "details": str(e)}), 502
+
+    output_text = resp.output_text
+    data = safe_json_load(output_text)
+    if not data:
+        return jsonify({"error": "Model returned non-JSON output", "raw": output_text}), 500
+
+    # Second pass: page-chunked meds extraction to improve recall on long PDFs
+    if page_count:
+        chunk_size = int(os.getenv("MEDS_CHUNK_SIZE", "12"))
+        throttle_s = float(os.getenv("MEDS_THROTTLE_SECONDS", "2"))
+        chunked_meds = extract_meds_by_page_ranges(file_id, page_count, chunk_size=chunk_size, throttle_s=throttle_s)
+        data["medications"] = merge_med_lists(data.get("medications", []), chunked_meds)
+
+    add_missing_info_questions(data)
+
+    # Step 2: ChatGPT-based monthly cost estimate + deterministic >$3500 flag
+    try:
+        apply_med_cost_flags(data)
+    except Exception as e:
+        app.logger.exception("Medication cost estimation failed")
+        return jsonify({"error": "Medication cost estimation failed", "details": str(e)}), 502
+
+    # Decision framework
+    derived = derive_risks_and_decision(data)
+    data.update({
+        "final_decision": derived["final_decision"],
+        "final_score_0_100": derived["final_score_0_100"],
+        "policy_reasons": derived["policy_reasons"],
+        "derived": derived["derived"],
+        "section_layout": SECTION_LAYOUT,
+        "max_oxygen_lpm": max_oxygen_lpm(),
+        "high_cost_threshold_monthly_usd": high_cost_threshold()
+    })
+
+    return jsonify(data)
+
+@app.post("/analyze_start")
+@login_required
+def analyze_start():
+    if "report" not in request.files:
+        return jsonify({"error": "Missing file field 'report'"}), 400
+
+    f = request.files["report"]
+    if not f.filename:
+        return jsonify({"error": "No file selected"}), 400
+    if not f.filename.lower().endswith(".pdf"):
+        return jsonify({"error": "Please upload a PDF file (.pdf)."}), 400
+
+    pdf_bytes = f.read()
+    if not pdf_bytes:
+        return jsonify({"error": "Uploaded file is empty"}), 400
+
+    job_id = uuid4().hex
+    with JOB_LOCK:
+        JOB_STORE[job_id] = {
+            "status": "pending",
+            "progress": 0,
+            "message": "Queued"
+        }
+
+    thread = threading.Thread(
+        target=run_analysis_job,
+        args=(job_id, pdf_bytes, f.filename, current_user_email()),
+        daemon=True
+    )
+    thread.start()
+    return jsonify({"job_id": job_id})
+
+@app.get("/analyze_stream/<job_id>")
+@login_required
+def analyze_stream(job_id: str):
+    return Response(stream_job(job_id), mimetype="text/event-stream")
+
+@app.get("/login")
+def login():
+    if "google" not in oauth._clients:
+        return jsonify({"error": "Google OAuth is not configured"}), 500
+    redirect_uri = OAUTH_REDIRECT_URL or url_for("auth_callback", _external=True)
+    return oauth.google.authorize_redirect(redirect_uri)
+
+@app.get(OAUTH_REDIRECT_PATH)
+def auth_callback():
+    if "google" not in oauth._clients:
+        return jsonify({"error": "Google OAuth is not configured"}), 500
+    token = oauth.google.authorize_access_token()
+    user_info = oauth.google.get("userinfo").json()
+    session["user"] = {
+        "email": user_info.get("email"),
+        "name": user_info.get("name"),
+        "picture": user_info.get("picture")
+    }
+    return redirect(url_for("index"))
+
+@app.get("/logout")
+def logout():
+    session.pop("user", None)
+    return redirect(url_for("index"))
+
+@app.route("/settings", methods=["GET", "POST"])
+@login_required
+def settings():
+    global FACILITY_CONFIG
+    message = ""
+    error = ""
+
+    if request.method == "POST":
+        try:
+            cfg = load_facility_config()
+            cfg.setdefault("capabilities", {})
+            cfg.setdefault("geo", {})
+            cfg.setdefault("financial", {})
+
+            cfg["address"] = (request.form.get("address") or "").strip()
+            cfg["capabilities"]["max_oxygen_lpm_nc"] = float(request.form.get("max_oxygen_lpm_nc") or 0)
+            cfg["geo"]["max_miles"] = float(request.form.get("max_miles") or 0)
+            cfg["financial"]["high_cost_threshold_monthly_usd"] = float(
+                request.form.get("high_cost_threshold_monthly_usd") or high_cost_threshold()
+            )
+
+            save_facility_config(cfg)
+            FACILITY_CONFIG = cfg
+            message = "Settings saved."
+        except Exception as e:
+            error = f"Failed to save settings: {e}"
+
+    cfg = FACILITY_CONFIG
+    return render_template(
+        "settings.html",
+        cfg=cfg,
+        max_oxygen_lpm=max_oxygen_lpm(),
+        max_miles=max_distance_miles(),
+        high_cost_threshold=high_cost_threshold(),
+        message=message,
+        error=error
+    )
+
+@app.get("/reports")
+@login_required
+def reports_index():
+    user_email = current_user_email()
+    with sqlite3.connect(REPORTS_DB) as conn:
+        rows = conn.execute(
+            "SELECT id, created_at, report_json FROM reports WHERE user_email=? ORDER BY id DESC",
+            (user_email,)
+        ).fetchall()
+    report_rows = []
+    for report_id, created_at, report_json in rows:
+        try:
+            payload = json.loads(report_json)
+        except json.JSONDecodeError:
+            payload = {}
+        demo = payload.get("patient_demographics") or {}
+        report_rows.append({
+            "id": report_id,
+            "created_at": datetime.fromtimestamp(created_at).strftime("%Y-%m-%d %H:%M"),
+            "patient_name": demo.get("name") or "unknown",
+            "final_decision": payload.get("final_decision") or "unknown",
+            "final_score": payload.get("final_score_0_100"),
+        })
+    return render_template("reports.html", rows=report_rows)
+
+@app.get("/reports/<int:report_id>")
+@login_required
+def report_detail(report_id: int):
+    user_email = current_user_email()
+    with sqlite3.connect(REPORTS_DB) as conn:
+        row = conn.execute(
+            "SELECT report_json FROM reports WHERE id=? AND user_email=?",
+            (report_id, user_email)
+        ).fetchone()
+    if not row:
+        return jsonify({"error": "Report not found"}), 404
+    return jsonify(json.loads(row[0]))
+
+@app.get("/reports/<int:report_id>/view")
+@login_required
+def report_view(report_id: int):
+    return render_template("report_view.html", report_id=report_id)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)

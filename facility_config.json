@@ -1,0 +1,21 @@
+{
+  "facility_id": "snf_demo_001",
+  "facility_name": "Demo SNF",
+  "address": "2222 N Harbor Dr. Fullerton CA 92835",
+  "capabilities": {
+    "max_oxygen_lpm_nc": 5.0,
+    "allowed_oxygen_delivery_methods": [
+      "nasal_cannula"
+    ],
+    "allow_cpap": true,
+    "allow_bipap": false,
+    "allow_trach": false
+  },
+  "geo": {
+    "max_miles": 20.0,
+    "allow_family_override": true
+  },
+  "financial": {
+    "high_cost_threshold_monthly_usd": 3500.0
+  }
+}
