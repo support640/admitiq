@@ -101,7 +101,7 @@ def max_oxygen_lpm() -> float:
     return float(
         FACILITY_CONFIG
         .get("capabilities", {})
-        .get("max_oxygen_lpm_nc", 5.0)
+        .get("max_oxygen_lpm_nc", 5.0) 
     )
 
 def high_cost_threshold() -> float:
