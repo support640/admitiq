@@ -23,8 +23,12 @@
       </div>
       {% if user %}
       <div class="status-pills">
+        {% if is_global_admin %}
+        <a class="status-pill text-decoration-none" href="/admin/org-requests">Admin</a>
+        {% endif %}
         {% if role == "admin" %}
         <a class="status-pill text-decoration-none" href="/settings">Settings</a>
+        <a class="status-pill text-decoration-none" href="/org/approvals">Approvals</a>
         {% endif %}
         <a class="status-pill text-decoration-none" href="/reports">Reports</a>
         <a class="status-pill text-decoration-none" href="/logout">Logout</a>

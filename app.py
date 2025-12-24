@@ -53,6 +53,7 @@ MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_SECONDS = int(os.getenv("LOCKOUT_SECONDS", "900"))
 REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
+GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
 
 OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -235,6 +236,7 @@ class Organization(Base):
     __tablename__ = "organizations"
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String, nullable=False, unique=True)
+    status = Column(String, nullable=False, default="pending")
     created_at = Column(Integer, nullable=False)
 
 class User(Base):
@@ -245,6 +247,8 @@ class User(Base):
     password_hash = Column(String, nullable=True)
     org_id = Column(Integer, nullable=True, index=True)
     role = Column(String, nullable=False, default="reviewer")
+    status = Column(String, nullable=False, default="pending")
+    is_global_admin = Column(Integer, nullable=False, default=0)
     failed_login_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(Integer, nullable=True)
     created_at = Column(Integer, nullable=False)
@@ -273,17 +277,24 @@ ensure_column("users", "failed_login_attempts", "failed_login_attempts INTEGER N
 ensure_column("users", "locked_until", "locked_until INTEGER")
 ensure_column("users", "org_id", "org_id INTEGER")
 ensure_column("users", "role", "role TEXT NOT NULL DEFAULT 'reviewer'")
+ensure_column("users", "status", "status TEXT NOT NULL DEFAULT 'pending'")
+ensure_column("users", "is_global_admin", "is_global_admin INTEGER NOT NULL DEFAULT 0")
 ensure_column("reports", "org_id", "org_id INTEGER")
+ensure_column("organizations", "status", "status TEXT NOT NULL DEFAULT 'pending'")
 ensure_column("audit_logs", "org_id", "org_id INTEGER")
 ensure_column("audit_logs", "meta", "meta TEXT")
 
-def get_or_create_org(name: str) -> Organization:
+def get_or_create_org(name: str, status: str | None = None) -> Organization:
     clean_name = (name or "").strip() or DEFAULT_ORG_NAME
     with SessionLocal() as session:
         org = session.execute(select(Organization).where(Organization.name == clean_name)).scalar_one_or_none()
         if org:
             return org
-        org = Organization(name=clean_name, created_at=int(time.time()))
+        org = Organization(
+            name=clean_name,
+            status=status or ("active" if clean_name == DEFAULT_ORG_NAME else "pending"),
+            created_at=int(time.time())
+        )
         session.add(org)
         session.commit()
         session.refresh(org)
@@ -297,8 +308,15 @@ def backfill_org_scopes() -> None:
     with ENGINE.begin() as conn:
         conn.execute(text("UPDATE users SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
         conn.execute(text("UPDATE users SET role = 'admin' WHERE role IS NULL OR role = ''"))
+        conn.execute(text("UPDATE users SET status = 'active' WHERE status IS NULL OR status = ''"))
+        conn.execute(text("UPDATE organizations SET status = 'active' WHERE status IS NULL OR status = ''"))
         conn.execute(text("UPDATE reports SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
         conn.execute(text("UPDATE audit_logs SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
+        if GLOBAL_ADMIN_EMAIL:
+            conn.execute(
+                text("UPDATE users SET is_global_admin = 1 WHERE lower(email) = :email"),
+                {"email": GLOBAL_ADMIN_EMAIL}
+            )
 
 backfill_org_scopes()
 
@@ -379,7 +397,15 @@ def fetch_user_by_email(email: str) -> User | None:
         stmt = select(User).where(User.email == email)
         return session.execute(stmt).scalar_one_or_none()
 
-def create_user(email: str, name: str, password: str | None = None, org_id: int | None = None, role: str = "reviewer") -> User:
+def create_user(
+    email: str,
+    name: str,
+    password: str | None = None,
+    org_id: int | None = None,
+    role: str = "reviewer",
+    status: str = "pending",
+    is_global_admin: int = 0
+) -> User:
     with SessionLocal() as session:
         user = User(
             email=email,
@@ -387,6 +413,8 @@ def create_user(email: str, name: str, password: str | None = None, org_id: int 
             password_hash=generate_password_hash(password) if password else None,
             org_id=org_id,
             role=role,
+            status=status,
+            is_global_admin=is_global_admin,
             created_at=int(time.time())
         )
         session.add(user)
@@ -442,6 +470,20 @@ def refresh_session_timeout():
     if session.get("user"):
         session.permanent = True
 
+@app.before_request
+def enforce_pending_status():
+    if not session.get("user"):
+        return
+    if is_global_admin():
+        return
+    user_status = current_user_status()
+    org_status = current_org_status()
+    if user_status == "active" and org_status == "active":
+        return
+    allowed = {"pending", "logout", "login_page", "login_google", "auth_callback", "signup", "reauth", "reauth_google", "static"}
+    if request.endpoint not in allowed:
+        return redirect(url_for("pending"))
+
 def current_user_email() -> str:
     user = session.get("user") or {}
     return user.get("email", "unknown")
@@ -451,6 +493,15 @@ def current_user_org_id() -> int | None:
 
 def current_user_role() -> str:
     return session.get("role", "viewer")
+
+def current_user_status() -> str:
+    return session.get("user_status", "pending")
+
+def current_org_status() -> str:
+    return session.get("org_status", "pending")
+
+def is_global_admin() -> bool:
+    return bool(session.get("is_global_admin"))
 
 
 # -------------------------
@@ -1553,6 +1604,7 @@ def index():
         "index.html",
         user=session.get("user"),
         role=current_user_role(),
+        is_global_admin=is_global_admin(),
         section_layout=SECTION_LAYOUT,
         max_oxygen_lpm=max_oxygen_lpm(),
         high_cost_threshold=high_cost_threshold(),
@@ -1778,8 +1830,18 @@ def login_page():
             }
             session["org_id"] = user.org_id
             session["role"] = user.role or "reviewer"
+            session["user_status"] = user.status or "pending"
+            if user.org_id:
+                with SessionLocal() as session_db:
+                    org = session_db.get(Organization, user.org_id)
+                    session["org_status"] = org.status if org else "pending"
+            else:
+                session["org_status"] = "pending"
+            session["is_global_admin"] = bool(user.is_global_admin)
             session["reauth_at"] = time.time()
             log_audit(user.email, "login_password")
+            if session["user_status"] != "active" or session["org_status"] != "active":
+                return redirect(url_for("pending"))
             return redirect(next_url)
     return render_template("login.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
 
@@ -1798,6 +1860,8 @@ def reauth():
     user_session = session.get("user")
     if not user_session:
         return redirect(url_for("login_page", next=request.path))
+    if current_user_status() != "active" or current_org_status() != "active":
+        return redirect(url_for("pending"))
     error = ""
     user = fetch_user_by_email(normalize_email(user_session.get("email", "")))
     if request.method == "POST":
@@ -1825,9 +1889,9 @@ def signup():
         name = (request.form.get("name") or "").strip()
         email = normalize_email(request.form.get("email", ""))
         password = request.form.get("password", "")
+        org_name = (request.form.get("org_name") or "").strip()
         next_url = request.form.get("next") or url_for("index")
 
-        org_name = (request.form.get("org_name") or "").strip()
         if not org_name:
             error = "Facility name is required."
         elif not name:
@@ -1841,8 +1905,26 @@ def signup():
             elif fetch_user_by_email(email):
                 error = "An account with that email already exists."
             else:
-                org = get_or_create_org(org_name)
-                user = create_user(email=email, name=name, password=password, org_id=org.id, role="admin")
+                with SessionLocal() as session_db:
+                    org = session_db.execute(
+                        select(Organization).where(Organization.name == org_name)
+                    ).scalar_one_or_none()
+                if org:
+                    user_role = "reviewer"
+                    user_status = "pending_org" if org.status == "active" else "pending_global"
+                else:
+                    org = get_or_create_org(org_name, status="pending")
+                    user_role = "admin"
+                    user_status = "pending_global"
+                user = create_user(
+                    email=email,
+                    name=name,
+                    password=password,
+                    org_id=org.id,
+                    role=user_role,
+                    status=user_status,
+                    is_global_admin=1 if email == GLOBAL_ADMIN_EMAIL else 0
+                )
                 session.permanent = True
                 session["user"] = {
                     "email": user.email,
@@ -1850,10 +1932,13 @@ def signup():
                     "picture": None
                 }
                 session["org_id"] = user.org_id
-                session["role"] = user.role or "admin"
+                session["role"] = user.role or user_role
+                session["user_status"] = user.status or user_status
+                session["org_status"] = org.status
+                session["is_global_admin"] = bool(user.is_global_admin)
                 session["reauth_at"] = time.time()
                 log_audit(user.email, "signup_password", org_id=user.org_id)
-                return redirect(next_url)
+                return redirect(url_for("pending"))
     return render_template("signup.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
 
 @app.get(OAUTH_REDIRECT_PATH)
@@ -1868,7 +1953,15 @@ def auth_callback():
     if email:
         user = fetch_user_by_email(email)
         if not user:
-            user = create_user(email=email, name=name, password=None, org_id=org.id, role="reviewer")
+            user = create_user(
+                email=email,
+                name=name,
+                password=None,
+                org_id=org.id,
+                role="reviewer",
+                status="active",
+                is_global_admin=1 if email == GLOBAL_ADMIN_EMAIL else 0
+            )
     user = fetch_user_by_email(email)
     session.permanent = True
     session["user"] = {
@@ -1878,6 +1971,9 @@ def auth_callback():
     }
     session["org_id"] = user.org_id if user else org.id
     session["role"] = user.role if user else "reviewer"
+    session["user_status"] = user.status if user else "active"
+    session["org_status"] = org.status
+    session["is_global_admin"] = bool(user and user.is_global_admin) or email == GLOBAL_ADMIN_EMAIL
     session["reauth_at"] = time.time()
     log_audit(email, "login_google")
     next_url = session.pop("reauth_next", None) or session.pop("login_next", None) or url_for("index")
@@ -1891,6 +1987,106 @@ def logout():
     if email and email != "unknown":
         log_audit(email, "logout", org_id=org_id)
     return redirect(url_for("index"))
+
+@app.get("/pending")
+def pending():
+    if not session.get("user"):
+        return redirect(url_for("login_page"))
+    return render_template(
+        "pending.html",
+        user=session.get("user"),
+        org_status=current_org_status(),
+        user_status=current_user_status(),
+        is_global_admin=is_global_admin()
+    )
+
+@app.get("/admin/org-requests")
+def admin_org_requests():
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    with SessionLocal() as session_db:
+        orgs = session_db.execute(select(Organization).where(Organization.status == "pending")).scalars().all()
+    return render_template("admin_org_requests.html", orgs=orgs, user=session.get("user"))
+
+@app.post("/admin/org-requests/<int:org_id>/approve")
+def approve_org(org_id: int):
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    with SessionLocal() as session_db:
+        org = session_db.get(Organization, org_id)
+        if not org:
+            return jsonify({"error": "Organization not found"}), 404
+        org.status = "active"
+        pending_users = session_db.execute(
+            select(User).where(User.org_id == org_id, User.status == "pending_global")
+        ).scalars().all()
+        for user in pending_users:
+            user.status = "active"
+        session_db.commit()
+    log_audit(current_user_email(), "org_approved", meta={"org_id": org_id}, org_id=org_id)
+    return redirect(url_for("admin_org_requests"))
+
+@app.post("/admin/org-requests/<int:org_id>/reject")
+def reject_org(org_id: int):
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    with SessionLocal() as session_db:
+        org = session_db.get(Organization, org_id)
+        if not org:
+            return jsonify({"error": "Organization not found"}), 404
+        org.status = "rejected"
+        session_db.execute(
+            text("UPDATE users SET status = 'rejected' WHERE org_id = :org_id AND status = 'pending_global'"),
+            {"org_id": org_id}
+        )
+        session_db.commit()
+    log_audit(current_user_email(), "org_rejected", meta={"org_id": org_id}, org_id=org_id)
+    return redirect(url_for("admin_org_requests"))
+
+@app.get("/org/approvals")
+@login_required
+@role_required("admin")
+def org_user_approvals():
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        users = session_db.execute(
+            select(User).where(User.org_id == org_id, User.status == "pending_org")
+        ).scalars().all()
+    return render_template("org_user_approvals.html", users=users, user=session.get("user"))
+
+@app.post("/org/approvals/<int:user_id>/approve")
+@login_required
+@role_required("admin")
+def approve_org_user(user_id: int):
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        user = session_db.get(User, user_id)
+        if not user or user.org_id != org_id:
+            return jsonify({"error": "User not found"}), 404
+        user.status = "active"
+        session_db.commit()
+    log_audit(current_user_email(), "user_approved", meta={"user_id": user_id})
+    return redirect(url_for("org_user_approvals"))
+
+@app.post("/org/approvals/<int:user_id>/reject")
+@login_required
+@role_required("admin")
+def reject_org_user(user_id: int):
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        user = session_db.get(User, user_id)
+        if not user or user.org_id != org_id:
+            return jsonify({"error": "User not found"}), 404
+        user.status = "rejected"
+        session_db.commit()
+    log_audit(current_user_email(), "user_rejected", meta={"user_id": user_id})
+    return redirect(url_for("org_user_approvals"))
 
 @app.route("/settings", methods=["GET", "POST"])
 @login_required
