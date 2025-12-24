@@ -10,6 +10,7 @@ from datetime import datetime
 from dotenv import load_dotenv
 from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
+from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import create_engine, Column, Integer, String, Text, select
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
@@ -213,6 +214,16 @@ class Report(Base):
 
 Base.metadata.create_all(ENGINE)
 
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String, nullable=False, unique=True, index=True)
+    name = Column(String, nullable=False)
+    password_hash = Column(String, nullable=True)
+    created_at = Column(Integer, nullable=False)
+
+Base.metadata.create_all(ENGINE)
+
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
         conn.execute("""
@@ -252,6 +263,29 @@ def fetch_report_for_user(report_id: int, user_email: str) -> Report | None:
         )
         return session.execute(stmt).scalar_one_or_none()
 
+def normalize_email(value: str) -> str:
+    return (value or "").strip().lower()
+
+def fetch_user_by_email(email: str) -> User | None:
+    if not email:
+        return None
+    with SessionLocal() as session:
+        stmt = select(User).where(User.email == email)
+        return session.execute(stmt).scalar_one_or_none()
+
+def create_user(email: str, name: str, password: str | None = None) -> User:
+    with SessionLocal() as session:
+        user = User(
+            email=email,
+            name=name,
+            password_hash=generate_password_hash(password) if password else None,
+            created_at=int(time.time())
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return user
+
 def facility_address():
     return FACILITY_CONFIG.get("address", "")
 
@@ -264,7 +298,7 @@ def login_required(view_func):
         if not session.get("user"):
             if request.path.startswith("/analyze"):
                 return jsonify({"error": "Authentication required"}), 401
-            return redirect(url_for("login"))
+            return redirect(url_for("login_page", next=request.path))
         return view_func(*args, **kwargs)
     return wrapper
 
@@ -1367,10 +1401,10 @@ def stream_job(job_id: str):
 # Routes
 # -------------------------
 @app.get("/")
-@login_required
 def index():
     return render_template(
         "index.html",
+        user=session.get("user"),
         section_layout=SECTION_LAYOUT,
         max_oxygen_lpm=max_oxygen_lpm(),
         high_cost_threshold=high_cost_threshold(),
@@ -1549,12 +1583,60 @@ def analyze_stream(job_id: str):
     }
     return Response(stream_with_context(stream_job(job_id)), mimetype="text/event-stream", headers=headers)
 
-@app.get("/login")
-def login():
+@app.route("/login", methods=["GET", "POST"])
+def login_page():
+    error = ""
+    if request.method == "POST":
+        email = normalize_email(request.form.get("email", ""))
+        password = request.form.get("password", "")
+        next_url = request.form.get("next") or url_for("index")
+        user = fetch_user_by_email(email)
+        if not user or not user.password_hash:
+            error = "Invalid email or password."
+        elif not check_password_hash(user.password_hash, password):
+            error = "Invalid email or password."
+        else:
+            session["user"] = {
+                "email": user.email,
+                "name": user.name,
+                "picture": None
+            }
+            return redirect(next_url)
+    return render_template("login.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
+
+@app.get("/login/google")
+def login_google():
     if "google" not in oauth._clients:
         return jsonify({"error": "Google OAuth is not configured"}), 500
     redirect_uri = OAUTH_REDIRECT_URL or url_for("auth_callback", _external=True)
     return oauth.google.authorize_redirect(redirect_uri)
+
+@app.route("/signup", methods=["GET", "POST"])
+def signup():
+    error = ""
+    if request.method == "POST":
+        name = (request.form.get("name") or "").strip()
+        email = normalize_email(request.form.get("email", ""))
+        password = request.form.get("password", "")
+        next_url = request.form.get("next") or url_for("index")
+
+        if not name:
+            error = "Name is required."
+        elif not email or "@" not in email:
+            error = "A valid email is required."
+        elif len(password) < 8:
+            error = "Password must be at least 8 characters."
+        elif fetch_user_by_email(email):
+            error = "An account with that email already exists."
+        else:
+            user = create_user(email=email, name=name, password=password)
+            session["user"] = {
+                "email": user.email,
+                "name": user.name,
+                "picture": None
+            }
+            return redirect(next_url)
+    return render_template("signup.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
 
 @app.get(OAUTH_REDIRECT_PATH)
 def auth_callback():
@@ -1562,9 +1644,15 @@ def auth_callback():
         return jsonify({"error": "Google OAuth is not configured"}), 500
     token = oauth.google.authorize_access_token()
     user_info = oauth.google.get("userinfo").json()
+    email = normalize_email(user_info.get("email", ""))
+    name = (user_info.get("name") or email.split("@")[0] or "User").strip()
+    if email:
+        user = fetch_user_by_email(email)
+        if not user:
+            create_user(email=email, name=name, password=None)
     session["user"] = {
-        "email": user_info.get("email"),
-        "name": user_info.get("name"),
+        "email": email,
+        "name": name,
         "picture": user_info.get("picture")
     }
     return redirect(url_for("index"))

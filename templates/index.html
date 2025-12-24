@@ -21,14 +21,22 @@
           <div class="brand-sub">Admissions intelligence for faster, safer decisions</div>
         </div>
       </div>
+      {% if user %}
       <div class="status-pills">
         <a class="status-pill text-decoration-none" href="/settings">Settings</a>
         <a class="status-pill text-decoration-none" href="/reports">Reports</a>
         <a class="status-pill text-decoration-none" href="/logout">Logout</a>
       </div>
+      {% else %}
+      <div class="status-pills">
+        <a class="status-pill text-decoration-none" href="/login">Log in</a>
+        <a class="status-pill text-decoration-none" href="/signup">Sign up</a>
+      </div>
+      {% endif %}
     </div>
   </header>
 
+  {% if user %}
   <section class="app-hero">
     <div class="container">
       <div class="hero-panel">
@@ -115,6 +123,81 @@
       </div>
     </div>
   </main>
+  {% else %}
+  <section class="landing-hero">
+    <div class="container landing-hero-inner">
+      <div class="landing-copy">
+        <div class="eyebrow">Admissions intelligence</div>
+        <h1>Turn referral PDFs into fast, defensible decisions.</h1>
+        <p>
+          AdmitIQ summarizes risks, flags high-cost meds, and anchors every call
+          with evidence quotes so your team can decide quickly and document clearly.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="/login">Log in</a>
+          <a class="btn btn-outline-dark cta-secondary" href="/signup">Create account</a>
+        </div>
+        <div class="landing-meta">HIPAA-aware workflows • Evidence quotes • Customizable thresholds</div>
+      </div>
+      <div class="landing-panel">
+        <div class="panel-label">What you get</div>
+        <div class="landing-metrics">
+          <div class="metric">
+            <div class="metric-value">3 min</div>
+            <div class="metric-label">Avg. summary time</div>
+          </div>
+          <div class="metric">
+            <div class="metric-value">100%</div>
+            <div class="metric-label">Evidence-linked decisions</div>
+          </div>
+          <div class="metric">
+            <div class="metric-value">1</div>
+            <div class="metric-label">Unified intake workflow</div>
+          </div>
+        </div>
+        <div class="landing-steps">
+          <div class="step">
+            <div class="step-title">Upload a referral PDF</div>
+            <div class="step-body">We parse labs, therapies, oxygen, and meds.</div>
+          </div>
+          <div class="step">
+            <div class="step-title">Review risks + cost flags</div>
+            <div class="step-body">See high-cost meds and long-stay indicators.</div>
+          </div>
+          <div class="step">
+            <div class="step-title">Export a decision memo</div>
+            <div class="step-body">Save for team review or compliance needs.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="landing-grid">
+    <div class="container">
+      <div class="row g-4">
+        <div class="col-12 col-lg-4">
+          <div class="card landing-card">
+            <div class="landing-card-title">Clinical clarity</div>
+            <p>Summaries align with current hospitalization, not PMH, to reduce misreads.</p>
+          </div>
+        </div>
+        <div class="col-12 col-lg-4">
+          <div class="card landing-card">
+            <div class="landing-card-title">Financial guardrails</div>
+            <p>High-cost flags highlight estimated meds over your facility threshold.</p>
+          </div>
+        </div>
+        <div class="col-12 col-lg-4">
+          <div class="card landing-card">
+            <div class="landing-card-title">Operational speed</div>
+            <p>One workflow for admissions, with shareable reports and audit trails.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  {% endif %}
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
