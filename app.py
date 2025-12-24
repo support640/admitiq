@@ -10,6 +10,8 @@ from datetime import datetime
 from dotenv import load_dotenv
 from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
+from sqlalchemy import create_engine, Column, Integer, String, Text, select
+from sqlalchemy.orm import declarative_base, sessionmaker
 import math
 import requests
 import time
@@ -186,19 +188,30 @@ def haversine_miles(lat1, lon1, lat2, lon2):
 
 init_geocode_cache()
 
-def init_reports_db():
-    with sqlite3.connect(REPORTS_DB) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_email TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                report_json TEXT NOT NULL
-            )
-        """)
-        conn.commit()
+def normalize_database_url(url: str) -> str:
+    if not url:
+        return ""
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    return url
 
-init_reports_db()
+DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", "")) or f"sqlite:///{REPORTS_DB}"
+engine_kwargs = {"pool_pre_ping": True}
+if DATABASE_URL.startswith("sqlite:///"):
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
+
+ENGINE = create_engine(DATABASE_URL, **engine_kwargs)
+SessionLocal = sessionmaker(bind=ENGINE, autoflush=False, autocommit=False)
+Base = declarative_base()
+
+class Report(Base):
+    __tablename__ = "reports"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_email = Column(String, nullable=False, index=True)
+    created_at = Column(Integer, nullable=False)
+    report_json = Column(Text, nullable=False)
+
+Base.metadata.create_all(ENGINE)
 
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
@@ -212,6 +225,32 @@ def init_med_cost_cache():
         conn.commit()
 
 init_med_cost_cache()
+
+def save_report(user_email: str, payload: dict[str, Any]) -> int:
+    report_json = json.dumps(payload)
+    with SessionLocal() as session:
+        report = Report(
+            user_email=user_email,
+            created_at=int(time.time()),
+            report_json=report_json
+        )
+        session.add(report)
+        session.commit()
+        session.refresh(report)
+        return report.id
+
+def fetch_reports_for_user(user_email: str) -> list[Report]:
+    with SessionLocal() as session:
+        stmt = select(Report).where(Report.user_email == user_email).order_by(Report.id.desc())
+        return list(session.execute(stmt).scalars().all())
+
+def fetch_report_for_user(report_id: int, user_email: str) -> Report | None:
+    with SessionLocal() as session:
+        stmt = select(Report).where(
+            Report.id == report_id,
+            Report.user_email == user_email
+        )
+        return session.execute(stmt).scalar_one_or_none()
 
 def facility_address():
     return FACILITY_CONFIG.get("address", "")
@@ -1282,12 +1321,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "high_cost_threshold_monthly_usd": high_cost_threshold()
         })
 
-        with sqlite3.connect(REPORTS_DB) as conn:
-            conn.execute(
-                "INSERT INTO reports (user_email, created_at, report_json) VALUES (?, ?, ?)",
-                (user_email, int(time.time()), json.dumps(data))
-            )
-            conn.commit()
+        save_report(user_email, data)
 
         update_job(job_id, status="done", progress=100, message="Complete", result=data)
     except Exception as e:
@@ -1582,21 +1616,17 @@ def settings():
 @login_required
 def reports_index():
     user_email = current_user_email()
-    with sqlite3.connect(REPORTS_DB) as conn:
-        rows = conn.execute(
-            "SELECT id, created_at, report_json FROM reports WHERE user_email=? ORDER BY id DESC",
-            (user_email,)
-        ).fetchall()
+    rows = fetch_reports_for_user(user_email)
     report_rows = []
-    for report_id, created_at, report_json in rows:
+    for report in rows:
         try:
-            payload = json.loads(report_json)
+            payload = json.loads(report.report_json)
         except json.JSONDecodeError:
             payload = {}
         demo = payload.get("patient_demographics") or {}
         report_rows.append({
-            "id": report_id,
-            "created_at": datetime.fromtimestamp(created_at).strftime("%Y-%m-%d %H:%M"),
+            "id": report.id,
+            "created_at": datetime.fromtimestamp(report.created_at).strftime("%Y-%m-%d %H:%M"),
             "patient_name": demo.get("name") or "unknown",
             "final_decision": payload.get("final_decision") or "unknown",
             "final_score": payload.get("final_score_0_100"),
@@ -1607,14 +1637,10 @@ def reports_index():
 @login_required
 def report_detail(report_id: int):
     user_email = current_user_email()
-    with sqlite3.connect(REPORTS_DB) as conn:
-        row = conn.execute(
-            "SELECT report_json FROM reports WHERE id=? AND user_email=?",
-            (report_id, user_email)
-        ).fetchone()
-    if not row:
+    report = fetch_report_for_user(report_id, user_email)
+    if not report:
         return jsonify({"error": "Report not found"}), 404
-    return jsonify(json.loads(row[0]))
+    return jsonify(json.loads(report.report_json))
 
 @app.get("/reports/<int:report_id>/view")
 @login_required
