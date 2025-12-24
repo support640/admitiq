@@ -9,7 +9,7 @@ from functools import wraps
 from datetime import datetime
 from dotenv import load_dotenv
 from openai import OpenAI
-from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for
+from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
 import math
 import requests
 import time
@@ -1295,6 +1295,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
 
 def stream_job(job_id: str):
     last_progress = -1
+    last_send = time.monotonic()
+    heartbeat_s = float(os.getenv("SSE_HEARTBEAT_SECONDS", "15"))
     while True:
         with JOB_LOCK:
             job = JOB_STORE.get(job_id)
@@ -1311,6 +1313,7 @@ def stream_job(job_id: str):
             payload = json.dumps({"progress": progress, "message": message})
             yield f"event: progress\ndata: {payload}\n\n"
             last_progress = progress
+            last_send = time.monotonic()
 
         if status == "done":
             yield f"event: result\ndata: {json.dumps(result)}\n\n"
@@ -1318,6 +1321,11 @@ def stream_job(job_id: str):
         if status == "error":
             yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
             return
+
+        if time.monotonic() - last_send >= heartbeat_s:
+            # Keep the SSE connection alive on long-running jobs.
+            yield ": heartbeat\n\n"
+            last_send = time.monotonic()
 
         time.sleep(0.6)
 
@@ -1500,7 +1508,12 @@ def analyze_start():
 @app.get("/analyze_stream/<job_id>")
 @login_required
 def analyze_stream(job_id: str):
-    return Response(stream_job(job_id), mimetype="text/event-stream")
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    }
+    return Response(stream_with_context(stream_job(job_id)), mimetype="text/event-stream", headers=headers)
 
 @app.get("/login")
 def login():
