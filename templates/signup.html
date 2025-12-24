@@ -40,7 +40,7 @@
             <div class="alert alert-danger">{{ error }}</div>
             {% endif %}
 
-            <a class="btn btn-outline-dark w-100 mb-3" href="/login/google">Sign up with Google</a>
+            <a class="btn btn-outline-dark w-100 mb-3" href="/login/google?next={{ next }}">Sign up with Google</a>
 
             <div class="auth-divider">or</div>
 
@@ -57,7 +57,7 @@
               <div class="mb-3">
                 <label class="form-label">Password</label>
                 <input class="form-control" type="password" name="password" minlength="8" required>
-                <div class="form-text">At least 8 characters.</div>
+                <div class="form-text">At least 8 characters, with a letter and a number.</div>
               </div>
               <button class="btn btn-primary w-100" type="submit">Create account</button>
             </form>

@@ -1,17 +1,18 @@
 import os
 import re
 import json
+import logging
 from typing import Any
 from io import BytesIO
 from uuid import uuid4
 import threading
 from functools import wraps
-from datetime import datetime
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
 from werkzeug.security import generate_password_hash, check_password_hash
-from sqlalchemy import create_engine, Column, Integer, String, Text, select
+from sqlalchemy import create_engine, Column, Integer, String, Text, select, text, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
 import requests
@@ -25,6 +26,19 @@ load_dotenv()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 45 * 1024 * 1024  # 45MB
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-change-me")
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=int(os.getenv("SESSION_LIFETIME_SECONDS", "3600")))
+
+class PHIRedactionFilter(logging.Filter):
+    EMAIL_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.I)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if msg:
+            redacted = self.EMAIL_RE.sub("[redacted-email]", msg)
+            record.msg = redacted
+        return True
+
+app.logger.addFilter(PHIRedactionFilter())
 
 client = OpenAI()
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
@@ -35,6 +49,9 @@ UNKNOWN_STRINGS = {"", "unknown", "n/a", "na", "?", "unsure", "none"}
 REQUESTS_SESSION = requests.Session()
 JOB_STORE: dict[str, dict[str, Any]] = {}
 JOB_LOCK = threading.Lock()
+MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
+LOCKOUT_SECONDS = int(os.getenv("LOCKOUT_SECONDS", "900"))
+REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 
 OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -212,17 +229,38 @@ class Report(Base):
     created_at = Column(Integer, nullable=False)
     report_json = Column(Text, nullable=False)
 
-Base.metadata.create_all(ENGINE)
-
 class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, autoincrement=True)
     email = Column(String, nullable=False, unique=True, index=True)
     name = Column(String, nullable=False)
     password_hash = Column(String, nullable=True)
+    failed_login_attempts = Column(Integer, nullable=False, default=0)
+    locked_until = Column(Integer, nullable=True)
     created_at = Column(Integer, nullable=False)
 
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_email = Column(String, nullable=False, index=True)
+    action = Column(String, nullable=False)
+    report_id = Column(Integer, nullable=True)
+    ts = Column(Integer, nullable=False)
+    meta = Column(Text, nullable=True)
+
 Base.metadata.create_all(ENGINE)
+
+def ensure_column(table: str, column: str, ddl: str) -> None:
+    inspector = inspect(ENGINE)
+    cols = {c["name"] for c in inspector.get_columns(table)} if table in inspector.get_table_names() else set()
+    if column in cols:
+        return
+    with ENGINE.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+
+ensure_column("users", "failed_login_attempts", "failed_login_attempts INTEGER NOT NULL DEFAULT 0")
+ensure_column("users", "locked_until", "locked_until INTEGER")
+ensure_column("audit_logs", "meta", "meta TEXT")
 
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
@@ -266,6 +304,29 @@ def fetch_report_for_user(report_id: int, user_email: str) -> Report | None:
 def normalize_email(value: str) -> str:
     return (value or "").strip().lower()
 
+def validate_password(password: str) -> str | None:
+    if len(password) < 8:
+        return "Password must be at least 8 characters."
+    if not re.search(r"[A-Za-z]", password):
+        return "Password must include a letter."
+    if not re.search(r"\d", password):
+        return "Password must include a number."
+    return None
+
+def log_audit(user_email: str, action: str, report_id: int | None = None, meta: dict[str, Any] | None = None) -> None:
+    if not user_email:
+        return
+    with SessionLocal() as session:
+        entry = AuditLog(
+            user_email=user_email,
+            action=action,
+            report_id=report_id,
+            ts=int(time.time()),
+            meta=json.dumps(meta) if meta else None
+        )
+        session.add(entry)
+        session.commit()
+
 def fetch_user_by_email(email: str) -> User | None:
     if not email:
         return None
@@ -301,6 +362,23 @@ def login_required(view_func):
             return redirect(url_for("login_page", next=request.path))
         return view_func(*args, **kwargs)
     return wrapper
+
+def reauth_required(view_func):
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        if not session.get("user"):
+            return redirect(url_for("login_page", next=request.path))
+        reauth_at = session.get("reauth_at", 0)
+        if time.time() - reauth_at > REAUTH_MAX_AGE_SECONDS:
+            session["reauth_next"] = request.path
+            return redirect(url_for("reauth"))
+        return view_func(*args, **kwargs)
+    return wrapper
+
+@app.before_request
+def refresh_session_timeout():
+    if session.get("user"):
+        session.permanent = True
 
 def current_user_email() -> str:
     user = session.get("user") or {}
@@ -1355,7 +1433,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "high_cost_threshold_monthly_usd": high_cost_threshold()
         })
 
-        save_report(user_email, data)
+        report_id = save_report(user_email, data)
+        log_audit(user_email, "report_created", report_id=report_id)
 
         update_job(job_id, status="done", progress=100, message="Complete", result=data)
     except Exception as e:
@@ -1591,16 +1670,43 @@ def login_page():
         password = request.form.get("password", "")
         next_url = request.form.get("next") or url_for("index")
         user = fetch_user_by_email(email)
-        if not user or not user.password_hash:
+        now_ts = int(time.time())
+        if user and user.locked_until and user.locked_until <= now_ts:
+            with SessionLocal() as session_db:
+                db_user = session_db.get(User, user.id)
+                if db_user:
+                    db_user.locked_until = None
+                    db_user.failed_login_attempts = 0
+                session_db.commit()
+        if user and user.locked_until and user.locked_until > now_ts:
+            error = "Too many attempts. Try again in a few minutes."
+        elif not user or not user.password_hash:
             error = "Invalid email or password."
         elif not check_password_hash(user.password_hash, password):
+            with SessionLocal() as session_db:
+                db_user = session_db.get(User, user.id)
+                if db_user:
+                    db_user.failed_login_attempts = (db_user.failed_login_attempts or 0) + 1
+                    if db_user.failed_login_attempts >= MAX_LOGIN_ATTEMPTS:
+                        db_user.locked_until = now_ts + LOCKOUT_SECONDS
+                        db_user.failed_login_attempts = 0
+                session_db.commit()
             error = "Invalid email or password."
         else:
+            with SessionLocal() as session_db:
+                db_user = session_db.get(User, user.id)
+                if db_user:
+                    db_user.failed_login_attempts = 0
+                    db_user.locked_until = None
+                session_db.commit()
+            session.permanent = True
             session["user"] = {
                 "email": user.email,
                 "name": user.name,
                 "picture": None
             }
+            session["reauth_at"] = time.time()
+            log_audit(user.email, "login_password")
             return redirect(next_url)
     return render_template("login.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
 
@@ -1608,8 +1714,36 @@ def login_page():
 def login_google():
     if "google" not in oauth._clients:
         return jsonify({"error": "Google OAuth is not configured"}), 500
+    next_url = request.args.get("next")
+    if next_url:
+        session["login_next"] = next_url
     redirect_uri = OAUTH_REDIRECT_URL or url_for("auth_callback", _external=True)
     return oauth.google.authorize_redirect(redirect_uri)
+
+@app.route("/reauth", methods=["GET", "POST"])
+def reauth():
+    user_session = session.get("user")
+    if not user_session:
+        return redirect(url_for("login_page", next=request.path))
+    error = ""
+    user = fetch_user_by_email(normalize_email(user_session.get("email", "")))
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        if not user or not user.password_hash:
+            error = "Password re-authentication is not available for this account."
+        elif not check_password_hash(user.password_hash, password):
+            error = "Invalid password."
+        else:
+            session["reauth_at"] = time.time()
+            log_audit(user.email, "reauth_password")
+            next_url = session.pop("reauth_next", None) or url_for("index")
+            return redirect(next_url)
+    return render_template("reauth.html", user=session.get("user"), error=error, has_password=bool(user and user.password_hash))
+
+@app.get("/reauth/google")
+def reauth_google():
+    session["reauth_next"] = session.get("reauth_next") or url_for("index")
+    return redirect(url_for("login_google"))
 
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
@@ -1624,18 +1758,23 @@ def signup():
             error = "Name is required."
         elif not email or "@" not in email:
             error = "A valid email is required."
-        elif len(password) < 8:
-            error = "Password must be at least 8 characters."
-        elif fetch_user_by_email(email):
-            error = "An account with that email already exists."
         else:
-            user = create_user(email=email, name=name, password=password)
-            session["user"] = {
-                "email": user.email,
-                "name": user.name,
-                "picture": None
-            }
-            return redirect(next_url)
+            pwd_error = validate_password(password)
+            if pwd_error:
+                error = pwd_error
+            elif fetch_user_by_email(email):
+                error = "An account with that email already exists."
+            else:
+                user = create_user(email=email, name=name, password=password)
+                session.permanent = True
+                session["user"] = {
+                    "email": user.email,
+                    "name": user.name,
+                    "picture": None
+                }
+                session["reauth_at"] = time.time()
+                log_audit(user.email, "signup_password")
+                return redirect(next_url)
     return render_template("signup.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
 
 @app.get(OAUTH_REDIRECT_PATH)
@@ -1650,20 +1789,28 @@ def auth_callback():
         user = fetch_user_by_email(email)
         if not user:
             create_user(email=email, name=name, password=None)
+    session.permanent = True
     session["user"] = {
         "email": email,
         "name": name,
         "picture": user_info.get("picture")
     }
-    return redirect(url_for("index"))
+    session["reauth_at"] = time.time()
+    log_audit(email, "login_google")
+    next_url = session.pop("reauth_next", None) or session.pop("login_next", None) or url_for("index")
+    return redirect(next_url)
 
 @app.get("/logout")
 def logout():
-    session.pop("user", None)
+    email = current_user_email()
+    session.clear()
+    if email and email != "unknown":
+        log_audit(email, "logout")
     return redirect(url_for("index"))
 
 @app.route("/settings", methods=["GET", "POST"])
 @login_required
+@reauth_required
 def settings():
     global FACILITY_CONFIG
     message = ""
@@ -1702,6 +1849,7 @@ def settings():
 
 @app.get("/reports")
 @login_required
+@reauth_required
 def reports_index():
     user_email = current_user_email()
     rows = fetch_reports_for_user(user_email)
@@ -1719,20 +1867,25 @@ def reports_index():
             "final_decision": payload.get("final_decision") or "unknown",
             "final_score": payload.get("final_score_0_100"),
         })
+    log_audit(user_email, "reports_list_view")
     return render_template("reports.html", rows=report_rows)
 
 @app.get("/reports/<int:report_id>")
 @login_required
+@reauth_required
 def report_detail(report_id: int):
     user_email = current_user_email()
     report = fetch_report_for_user(report_id, user_email)
     if not report:
         return jsonify({"error": "Report not found"}), 404
+    log_audit(user_email, "report_view_json", report_id=report_id)
     return jsonify(json.loads(report.report_json))
 
 @app.get("/reports/<int:report_id>/view")
 @login_required
+@reauth_required
 def report_view(report_id: int):
+    log_audit(current_user_email(), "report_view_page", report_id=report_id)
     return render_template("report_view.html", report_id=report_id)
 
 if __name__ == "__main__":
