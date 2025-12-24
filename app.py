@@ -344,9 +344,8 @@ def init_med_cost_cache():
 
 init_med_cost_cache()
 
-def save_report(user_email: str, payload: dict[str, Any]) -> int:
+def save_report(user_email: str, payload: dict[str, Any], org_id: int | None) -> int:
     report_json = json.dumps(payload)
-    org_id = current_user_org_id()
     with SessionLocal() as session:
         report = Report(
             user_email=user_email,
@@ -1458,7 +1457,7 @@ def update_job(job_id: str, **updates: Any) -> None:
             return
         job.update(updates)
 
-def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: str) -> None:
+def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: str, org_id: int | None) -> None:
     try:
         update_job(job_id, status="running", progress=5, message="Uploading PDF")
         safe_name = normalize_pdf_filename(filename)
@@ -1563,8 +1562,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "high_cost_threshold_monthly_usd": high_cost_threshold()
         })
 
-        report_id = save_report(user_email, data)
-        log_audit(user_email, "report_created", report_id=report_id)
+        report_id = save_report(user_email, data, org_id)
+        log_audit(user_email, "report_created", report_id=report_id, org_id=org_id)
 
         update_job(job_id, status="done", progress=100, message="Complete", result=data)
     except Exception as e:
@@ -1780,7 +1779,7 @@ def analyze_start():
 
     thread = threading.Thread(
         target=run_analysis_job,
-        args=(job_id, pdf_bytes, f.filename, current_user_email()),
+        args=(job_id, pdf_bytes, f.filename, current_user_email(), current_user_org_id()),
         daemon=True
     )
     thread.start()
@@ -2211,7 +2210,6 @@ def settings():
     global FACILITY_CONFIG
     message = ""
     error = ""
-
     if request.method == "POST":
         try:
             cfg = load_facility_config()
