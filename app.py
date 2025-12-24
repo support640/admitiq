@@ -2107,6 +2107,22 @@ def admin_users():
         user=session.get("user")
     )
 
+@app.post("/admin/users/<int:user_id>/delete")
+def admin_user_delete(user_id: int):
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    current_email = current_user_email()
+    with SessionLocal() as session_db:
+        user = session_db.get(User, user_id)
+        if not user:
+            return jsonify({"error": "User not found"}), 404
+        if user.email == current_email or user.is_global_admin:
+            return jsonify({"error": "Cannot delete a global admin or yourself."}), 400
+        session_db.delete(user)
+        session_db.commit()
+    log_audit(current_email, "admin_user_delete", meta={"user_id": user_id})
+    return redirect(url_for("admin_users"))
+
 @app.post("/admin/org-requests/<int:org_id>/approve")
 def approve_org(org_id: int):
     if not is_global_admin():
