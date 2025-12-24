@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, Column, Integer, String, Text, select, text, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
@@ -27,6 +28,11 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 45 * 1024 * 1024  # 45MB
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-change-me")
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=int(os.getenv("SESSION_LIFETIME_SECONDS", "3600")))
+app.config["SESSION_COOKIE_SECURE"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["PREFERRED_URL_SCHEME"] = "https"
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 class PHIRedactionFilter(logging.Filter):
     EMAIL_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.I)
