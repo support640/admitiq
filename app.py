@@ -301,7 +301,14 @@ def get_or_create_org(name: str, status: str | None = None) -> Organization:
         return org
 
 def get_default_org() -> Organization:
-    return get_or_create_org(DEFAULT_ORG_NAME)
+    org = get_or_create_org(DEFAULT_ORG_NAME)
+    if org.status != "active":
+        with SessionLocal() as session:
+            db_org = session.get(Organization, org.id)
+            if db_org:
+                db_org.status = "active"
+                session.commit()
+    return org
 
 def backfill_org_scopes() -> None:
     org = get_default_org()
@@ -314,7 +321,7 @@ def backfill_org_scopes() -> None:
         conn.execute(text("UPDATE audit_logs SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
         if GLOBAL_ADMIN_EMAIL:
             conn.execute(
-                text("UPDATE users SET is_global_admin = 1 WHERE lower(email) = :email"),
+                text("UPDATE users SET is_global_admin = 1, status = 'active' WHERE lower(email) = :email"),
                 {"email": GLOBAL_ADMIN_EMAIL}
             )
 
@@ -1794,12 +1801,16 @@ def login_page():
         next_url = request.form.get("next") or url_for("index")
         user = fetch_user_by_email(email)
         now_ts = int(time.time())
+        is_admin_email = email == GLOBAL_ADMIN_EMAIL
         if user and user.locked_until and user.locked_until <= now_ts:
             with SessionLocal() as session_db:
                 db_user = session_db.get(User, user.id)
                 if db_user:
                     db_user.locked_until = None
                     db_user.failed_login_attempts = 0
+                    if is_admin_email:
+                        db_user.is_global_admin = 1
+                        db_user.status = "active"
                 session_db.commit()
         if user and user.locked_until and user.locked_until > now_ts:
             error = "Too many attempts. Try again in a few minutes."
@@ -1821,6 +1832,9 @@ def login_page():
                 if db_user:
                     db_user.failed_login_attempts = 0
                     db_user.locked_until = None
+                    if is_admin_email:
+                        db_user.is_global_admin = 1
+                        db_user.status = "active"
                 session_db.commit()
             session.permanent = True
             session["user"] = {
@@ -1830,14 +1844,14 @@ def login_page():
             }
             session["org_id"] = user.org_id
             session["role"] = user.role or "reviewer"
-            session["user_status"] = user.status or "pending"
+            session["user_status"] = "active" if is_admin_email else (user.status or "pending")
             if user.org_id:
                 with SessionLocal() as session_db:
                     org = session_db.get(Organization, user.org_id)
-                    session["org_status"] = org.status if org else "pending"
+                    session["org_status"] = "active" if is_admin_email else (org.status if org else "pending")
             else:
                 session["org_status"] = "pending"
-            session["is_global_admin"] = bool(user.is_global_admin)
+            session["is_global_admin"] = bool(user.is_global_admin) or is_admin_email
             session["reauth_at"] = time.time()
             log_audit(user.email, "login_password")
             if session["user_status"] != "active" or session["org_status"] != "active":
@@ -1948,6 +1962,7 @@ def auth_callback():
     token = oauth.google.authorize_access_token()
     user_info = oauth.google.get("userinfo").json()
     email = normalize_email(user_info.get("email", ""))
+    is_admin_email = email == GLOBAL_ADMIN_EMAIL
     name = (user_info.get("name") or email.split("@")[0] or "User").strip()
     org = get_default_org()
     if email:
@@ -1960,7 +1975,7 @@ def auth_callback():
                 org_id=org.id,
                 role="reviewer",
                 status="active",
-                is_global_admin=1 if email == GLOBAL_ADMIN_EMAIL else 0
+                is_global_admin=1 if is_admin_email else 0
             )
     user = fetch_user_by_email(email)
     session.permanent = True
@@ -1971,9 +1986,9 @@ def auth_callback():
     }
     session["org_id"] = user.org_id if user else org.id
     session["role"] = user.role if user else "reviewer"
-    session["user_status"] = user.status if user else "active"
-    session["org_status"] = org.status
-    session["is_global_admin"] = bool(user and user.is_global_admin) or email == GLOBAL_ADMIN_EMAIL
+    session["user_status"] = "active" if is_admin_email else (user.status if user else "active")
+    session["org_status"] = "active" if is_admin_email else org.status
+    session["is_global_admin"] = bool(user and user.is_global_admin) or is_admin_email
     session["reauth_at"] = time.time()
     log_audit(email, "login_google")
     next_url = session.pop("reauth_next", None) or session.pop("login_next", None) or url_for("index")
