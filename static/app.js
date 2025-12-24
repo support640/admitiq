@@ -108,13 +108,13 @@ function buildMissingCritical(data) {
   return missing;
 }
 
-function accordionItem(id, title, bodyHtml, open=false) {
+function accordionItem(id, title, bodyHtml, open=false, titleIsHtml=false) {
   return `
     <div class="accordion-item">
       <h2 class="accordion-header">
         <button class="accordion-button ${open ? "" : "collapsed"}" type="button"
                 data-bs-toggle="collapse" data-bs-target="#${id}">
-          ${esc(title)}
+          ${titleIsHtml ? title : esc(title)}
         </button>
       </h2>
       <div id="${id}" class="accordion-collapse collapse ${open ? "show" : ""}">
@@ -124,9 +124,29 @@ function accordionItem(id, title, bodyHtml, open=false) {
   `;
 }
 
+function medKey(m) {
+  const parts = [
+    (m?.name || "").toString().trim().toLowerCase(),
+    (m?.dose || "").toString().trim().toLowerCase(),
+    (m?.route || "").toString().trim().toLowerCase(),
+    (m?.frequency || "").toString().trim().toLowerCase(),
+  ];
+  return parts.join("|");
+}
+
+function uniqueMeds(meds) {
+  const seen = new Set();
+  return (meds || []).filter(m => {
+    const key = medKey(m);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function renderHighCostMeds(data) {
   const meds = data.medications || [];
-  const high = meds.filter(m => m.high_cost_risk === "high");
+  const high = uniqueMeds(meds.filter(m => m.high_cost_risk === "high"));
   if (!high.length) return `<div class="text-muted">None flagged above threshold.</div>`;
 
   return `
@@ -183,7 +203,7 @@ function renderResult(data) {
   const redFlags = derived.red_flags || [];
   const missingCritical = buildMissingCritical(data);
   const meds = data.medications || [];
-  const highCostCount = meds.filter(m => m.high_cost_risk === "high").length;
+  const highCostCount = uniqueMeds(meds.filter(m => m.high_cost_risk === "high")).length;
 
   const stickySummary = `
     <div class="sticky-summary">
@@ -337,7 +357,7 @@ function renderResult(data) {
                 Medication costs are estimated (no web lookup). Any flagged med should be manually verified.
               </div>
               ${renderHighCostMeds(data)}
-          `)}
+          `, false, true)}
           ${accordionItem("acc_cog", "Cognition / Decision-making", `
               ${kvRow("A&O x", cog.ao_x || "unknown")}
               ${kvRow("Capacity concerns", cog.capacity_concerns || "unknown")}
