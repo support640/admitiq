@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Admin users · SNF Referral Reviewer</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="{{ url_for('static', filename='styles.css') }}" rel="stylesheet">
+</head>
+<body>
+  <header class="app-topbar">
+    <div class="container app-topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">SNF</div>
+        <div>
+          <div class="brand-title">Referral Reviewer</div>
+          <div class="brand-sub">Admissions intelligence for faster, safer decisions</div>
+        </div>
+      </div>
+      <div class="status-pills">
+        <a class="status-pill text-decoration-none" href="/">Home</a>
+        <a class="status-pill text-decoration-none" href="/admin/org-requests">Org approvals</a>
+        <a class="status-pill text-decoration-none" href="/logout">Logout</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container app-shell">
+    <div class="row g-4">
+      <div class="col-12 col-lg-5">
+        <div class="card panel shadow-sm border-0">
+          <div class="card-body p-4">
+            <div class="panel-title">Create or update user</div>
+            <p class="panel-subtitle">Add users directly or update existing accounts.</p>
+
+            {% if error %}
+            <div class="alert alert-danger">{{ error }}</div>
+            {% endif %}
+            {% if message %}
+            <div class="alert alert-success">{{ message }}</div>
+            {% endif %}
+
+            <form method="post">
+              <div class="mb-3">
+                <label class="form-label">Full name</label>
+                <input class="form-control" type="text" name="name" required>
+              </div>
+              <div class="mb-3">
+                <label class="form-label">Email</label>
+                <input class="form-control" type="email" name="email" required>
+              </div>
+              <div class="mb-3">
+                <label class="form-label">Facility name</label>
+                <input class="form-control" list="orgList" name="org_name" placeholder="Start typing...">
+                <datalist id="orgList">
+                  {% for org in orgs %}
+                  <option value="{{ org.name }}"></option>
+                  {% endfor %}
+                </datalist>
+                <div class="form-text">Leave blank for global admins (auto assigned to admin org).</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label">Role</label>
+                <select class="form-select" name="role">
+                  <option value="admin">Admin</option>
+                  <option value="reviewer" selected>Reviewer</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+              <div class="mb-3">
+                <label class="form-label">Temporary password (optional)</label>
+                <input class="form-control" type="text" name="password" placeholder="Leave blank for Google-only">
+              </div>
+              <div class="form-check mb-3">
+                <input class="form-check-input" type="checkbox" name="is_global_admin" id="isGlobalAdmin">
+                <label class="form-check-label" for="isGlobalAdmin">
+                  Global admin (assigns to admin org)
+                </label>
+              </div>
+              <button class="btn btn-primary w-100" type="submit">Save user</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-7">
+        <div class="card panel shadow-sm border-0">
+          <div class="card-body p-4">
+            <div class="panel-title">Recent users</div>
+            <p class="panel-subtitle">Latest 100 users across the platform.</p>
+
+            {% if users %}
+            <div class="table-responsive">
+              <table class="table table-sm align-middle">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Org</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Global</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for u in users %}
+                  <tr>
+                    <td class="fw-semibold">{{ u.name }}</td>
+                    <td>{{ u.email }}</td>
+                    <td>{{ org_map.get(u.org_id, "-") }}</td>
+                    <td>{{ u.role }}</td>
+                    <td>{{ u.status }}</td>
+                    <td>{{ "yes" if u.is_global_admin else "no" }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <div class="text-muted">No users found.</div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

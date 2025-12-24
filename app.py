@@ -54,6 +54,7 @@ LOCKOUT_SECONDS = int(os.getenv("LOCKOUT_SECONDS", "900"))
 REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
 GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
+ADMIN_ORG_NAME = os.getenv("ADMIN_ORG_NAME", "admin")
 
 OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -309,6 +310,9 @@ def get_default_org() -> Organization:
                 db_org.status = "active"
                 session.commit()
     return org
+
+def get_admin_org() -> Organization:
+    return get_or_create_org(ADMIN_ORG_NAME, status="active")
 
 def backfill_org_scopes() -> None:
     org = get_default_org()
@@ -2022,6 +2026,86 @@ def admin_org_requests():
     with SessionLocal() as session_db:
         orgs = session_db.execute(select(Organization).where(Organization.status == "pending")).scalars().all()
     return render_template("admin_org_requests.html", orgs=orgs, user=session.get("user"))
+
+@app.route("/admin/users", methods=["GET", "POST"])
+def admin_users():
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    error = ""
+    message = ""
+    if request.method == "POST":
+        name = (request.form.get("name") or "").strip()
+        email = normalize_email(request.form.get("email", ""))
+        org_name = (request.form.get("org_name") or "").strip()
+        role = (request.form.get("role") or "reviewer").strip()
+        password = request.form.get("password") or ""
+        make_global = request.form.get("is_global_admin") == "on"
+
+        if make_global:
+            org = get_admin_org()
+            role = "admin"
+            status = "active"
+            is_global = 1
+        else:
+            if not org_name:
+                error = "Facility name is required."
+            elif role not in ("admin", "reviewer", "viewer"):
+                error = "Invalid role."
+            else:
+                org = get_or_create_org(org_name, status="active")
+            status = "active"
+            is_global = 0
+
+        if not error:
+            if not name:
+                error = "Name is required."
+            elif not email or "@" not in email:
+                error = "A valid email is required."
+
+        if not error:
+            with SessionLocal() as session_db:
+                existing = session_db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+                if existing:
+                    existing.name = name
+                    existing.org_id = org.id
+                    existing.role = role
+                    existing.status = status
+                    existing.is_global_admin = is_global
+                    if password:
+                        existing.password_hash = generate_password_hash(password)
+                    session_db.commit()
+                    message = "User updated."
+                else:
+                    user = User(
+                        email=email,
+                        name=name,
+                        password_hash=generate_password_hash(password) if password else None,
+                        org_id=org.id,
+                        role=role,
+                        status=status,
+                        is_global_admin=is_global,
+                        failed_login_attempts=0,
+                        locked_until=None,
+                        created_at=int(time.time())
+                    )
+                    session_db.add(user)
+                    session_db.commit()
+                    message = "User created."
+            log_audit(current_user_email(), "admin_user_upsert", meta={"email": email, "role": role, "org": org.name})
+
+    with SessionLocal() as session_db:
+        users = session_db.execute(select(User).order_by(User.id.desc()).limit(100)).scalars().all()
+        orgs = session_db.execute(select(Organization).order_by(Organization.name)).scalars().all()
+        org_map = {org.id: org.name for org in orgs}
+    return render_template(
+        "admin_users.html",
+        users=users,
+        orgs=orgs,
+        org_map=org_map,
+        error=error,
+        message=message,
+        user=session.get("user")
+    )
 
 @app.post("/admin/org-requests/<int:org_id>/approve")
 def approve_org(org_id: int):
