@@ -23,7 +23,9 @@
       </div>
       {% if user %}
       <div class="status-pills">
+        {% if role == "admin" %}
         <a class="status-pill text-decoration-none" href="/settings">Settings</a>
+        {% endif %}
         <a class="status-pill text-decoration-none" href="/reports">Reports</a>
         <a class="status-pill text-decoration-none" href="/logout">Logout</a>
       </div>
@@ -76,6 +78,7 @@
               Generates an admissions decision memo with red flags and evidence quotes.
             </p>
 
+            {% if role != "viewer" %}
             <form id="analyzeForm" enctype="multipart/form-data">
               <div class="mb-3">
                 <label class="form-label">Referral PDF</label>
@@ -85,6 +88,11 @@
 
               <button class="btn btn-primary w-100" type="submit">Analyze referral</button>
             </form>
+            {% else %}
+            <div class="alert alert-info small mb-0">
+              Your account is view-only. Ask an admin to upgrade your access to run new analyses.
+            </div>
+            {% endif %}
 
             <div id="loading" class="d-none mt-3">
               <div id="progressText" class="small text-muted mb-2">Analyzing referral PDF…</div>

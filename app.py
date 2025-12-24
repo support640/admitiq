@@ -52,6 +52,7 @@ JOB_LOCK = threading.Lock()
 MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_SECONDS = int(os.getenv("LOCKOUT_SECONDS", "900"))
 REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
+DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
 
 OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -226,8 +227,15 @@ class Report(Base):
     __tablename__ = "reports"
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_email = Column(String, nullable=False, index=True)
+    org_id = Column(Integer, nullable=True, index=True)
     created_at = Column(Integer, nullable=False)
     report_json = Column(Text, nullable=False)
+
+class Organization(Base):
+    __tablename__ = "organizations"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String, nullable=False, unique=True)
+    created_at = Column(Integer, nullable=False)
 
 class User(Base):
     __tablename__ = "users"
@@ -235,6 +243,8 @@ class User(Base):
     email = Column(String, nullable=False, unique=True, index=True)
     name = Column(String, nullable=False)
     password_hash = Column(String, nullable=True)
+    org_id = Column(Integer, nullable=True, index=True)
+    role = Column(String, nullable=False, default="reviewer")
     failed_login_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(Integer, nullable=True)
     created_at = Column(Integer, nullable=False)
@@ -243,6 +253,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_email = Column(String, nullable=False, index=True)
+    org_id = Column(Integer, nullable=True, index=True)
     action = Column(String, nullable=False)
     report_id = Column(Integer, nullable=True)
     ts = Column(Integer, nullable=False)
@@ -260,7 +271,36 @@ def ensure_column(table: str, column: str, ddl: str) -> None:
 
 ensure_column("users", "failed_login_attempts", "failed_login_attempts INTEGER NOT NULL DEFAULT 0")
 ensure_column("users", "locked_until", "locked_until INTEGER")
+ensure_column("users", "org_id", "org_id INTEGER")
+ensure_column("users", "role", "role TEXT NOT NULL DEFAULT 'reviewer'")
+ensure_column("reports", "org_id", "org_id INTEGER")
+ensure_column("audit_logs", "org_id", "org_id INTEGER")
 ensure_column("audit_logs", "meta", "meta TEXT")
+
+def get_or_create_org(name: str) -> Organization:
+    clean_name = (name or "").strip() or DEFAULT_ORG_NAME
+    with SessionLocal() as session:
+        org = session.execute(select(Organization).where(Organization.name == clean_name)).scalar_one_or_none()
+        if org:
+            return org
+        org = Organization(name=clean_name, created_at=int(time.time()))
+        session.add(org)
+        session.commit()
+        session.refresh(org)
+        return org
+
+def get_default_org() -> Organization:
+    return get_or_create_org(DEFAULT_ORG_NAME)
+
+def backfill_org_scopes() -> None:
+    org = get_default_org()
+    with ENGINE.begin() as conn:
+        conn.execute(text("UPDATE users SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
+        conn.execute(text("UPDATE users SET role = 'admin' WHERE role IS NULL OR role = ''"))
+        conn.execute(text("UPDATE reports SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
+        conn.execute(text("UPDATE audit_logs SET org_id = :org_id WHERE org_id IS NULL"), {"org_id": org.id})
+
+backfill_org_scopes()
 
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
@@ -277,9 +317,11 @@ init_med_cost_cache()
 
 def save_report(user_email: str, payload: dict[str, Any]) -> int:
     report_json = json.dumps(payload)
+    org_id = current_user_org_id()
     with SessionLocal() as session:
         report = Report(
             user_email=user_email,
+            org_id=org_id,
             created_at=int(time.time()),
             report_json=report_json
         )
@@ -288,16 +330,16 @@ def save_report(user_email: str, payload: dict[str, Any]) -> int:
         session.refresh(report)
         return report.id
 
-def fetch_reports_for_user(user_email: str) -> list[Report]:
+def fetch_reports_for_org(org_id: int) -> list[Report]:
     with SessionLocal() as session:
-        stmt = select(Report).where(Report.user_email == user_email).order_by(Report.id.desc())
+        stmt = select(Report).where(Report.org_id == org_id).order_by(Report.id.desc())
         return list(session.execute(stmt).scalars().all())
 
-def fetch_report_for_user(report_id: int, user_email: str) -> Report | None:
+def fetch_report_for_org(report_id: int, org_id: int) -> Report | None:
     with SessionLocal() as session:
         stmt = select(Report).where(
             Report.id == report_id,
-            Report.user_email == user_email
+            Report.org_id == org_id
         )
         return session.execute(stmt).scalar_one_or_none()
 
@@ -313,12 +355,15 @@ def validate_password(password: str) -> str | None:
         return "Password must include a number."
     return None
 
-def log_audit(user_email: str, action: str, report_id: int | None = None, meta: dict[str, Any] | None = None) -> None:
+def log_audit(user_email: str, action: str, report_id: int | None = None, meta: dict[str, Any] | None = None, org_id: int | None = None) -> None:
     if not user_email:
         return
+    if org_id is None:
+        org_id = current_user_org_id()
     with SessionLocal() as session:
         entry = AuditLog(
             user_email=user_email,
+            org_id=org_id,
             action=action,
             report_id=report_id,
             ts=int(time.time()),
@@ -334,12 +379,14 @@ def fetch_user_by_email(email: str) -> User | None:
         stmt = select(User).where(User.email == email)
         return session.execute(stmt).scalar_one_or_none()
 
-def create_user(email: str, name: str, password: str | None = None) -> User:
+def create_user(email: str, name: str, password: str | None = None, org_id: int | None = None, role: str = "reviewer") -> User:
     with SessionLocal() as session:
         user = User(
             email=email,
             name=name,
             password_hash=generate_password_hash(password) if password else None,
+            org_id=org_id,
+            role=role,
             created_at=int(time.time())
         )
         session.add(user)
@@ -363,6 +410,21 @@ def login_required(view_func):
         return view_func(*args, **kwargs)
     return wrapper
 
+def role_required(*roles: str):
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapper(*args, **kwargs):
+            user = session.get("user")
+            if not user:
+                return redirect(url_for("login_page", next=request.path))
+            if current_user_role() not in roles:
+                if request.path.startswith("/analyze"):
+                    return jsonify({"error": "Insufficient permissions"}), 403
+                return jsonify({"error": "Insufficient permissions"}), 403
+            return view_func(*args, **kwargs)
+        return wrapper
+    return decorator
+
 def reauth_required(view_func):
     @wraps(view_func)
     def wrapper(*args, **kwargs):
@@ -383,6 +445,12 @@ def refresh_session_timeout():
 def current_user_email() -> str:
     user = session.get("user") or {}
     return user.get("email", "unknown")
+
+def current_user_org_id() -> int | None:
+    return session.get("org_id")
+
+def current_user_role() -> str:
+    return session.get("role", "viewer")
 
 
 # -------------------------
@@ -1484,6 +1552,7 @@ def index():
     return render_template(
         "index.html",
         user=session.get("user"),
+        role=current_user_role(),
         section_layout=SECTION_LAYOUT,
         max_oxygen_lpm=max_oxygen_lpm(),
         high_cost_threshold=high_cost_threshold(),
@@ -1491,6 +1560,7 @@ def index():
 
 @app.post("/analyze")
 @login_required
+@role_required("admin", "reviewer")
 def analyze():
     if "report" not in request.files:
         return jsonify({"error": "Missing file field 'report'"}), 400
@@ -1622,6 +1692,7 @@ def analyze():
 
 @app.post("/analyze_start")
 @login_required
+@role_required("admin", "reviewer")
 def analyze_start():
     if "report" not in request.files:
         return jsonify({"error": "Missing file field 'report'"}), 400
@@ -1705,6 +1776,8 @@ def login_page():
                 "name": user.name,
                 "picture": None
             }
+            session["org_id"] = user.org_id
+            session["role"] = user.role or "reviewer"
             session["reauth_at"] = time.time()
             log_audit(user.email, "login_password")
             return redirect(next_url)
@@ -1754,7 +1827,10 @@ def signup():
         password = request.form.get("password", "")
         next_url = request.form.get("next") or url_for("index")
 
-        if not name:
+        org_name = (request.form.get("org_name") or "").strip()
+        if not org_name:
+            error = "Facility name is required."
+        elif not name:
             error = "Name is required."
         elif not email or "@" not in email:
             error = "A valid email is required."
@@ -1765,15 +1841,18 @@ def signup():
             elif fetch_user_by_email(email):
                 error = "An account with that email already exists."
             else:
-                user = create_user(email=email, name=name, password=password)
+                org = get_or_create_org(org_name)
+                user = create_user(email=email, name=name, password=password, org_id=org.id, role="admin")
                 session.permanent = True
                 session["user"] = {
                     "email": user.email,
                     "name": user.name,
                     "picture": None
                 }
+                session["org_id"] = user.org_id
+                session["role"] = user.role or "admin"
                 session["reauth_at"] = time.time()
-                log_audit(user.email, "signup_password")
+                log_audit(user.email, "signup_password", org_id=user.org_id)
                 return redirect(next_url)
     return render_template("signup.html", user=session.get("user"), error=error, next=request.args.get("next", ""))
 
@@ -1785,16 +1864,20 @@ def auth_callback():
     user_info = oauth.google.get("userinfo").json()
     email = normalize_email(user_info.get("email", ""))
     name = (user_info.get("name") or email.split("@")[0] or "User").strip()
+    org = get_default_org()
     if email:
         user = fetch_user_by_email(email)
         if not user:
-            create_user(email=email, name=name, password=None)
+            user = create_user(email=email, name=name, password=None, org_id=org.id, role="reviewer")
+    user = fetch_user_by_email(email)
     session.permanent = True
     session["user"] = {
         "email": email,
         "name": name,
         "picture": user_info.get("picture")
     }
+    session["org_id"] = user.org_id if user else org.id
+    session["role"] = user.role if user else "reviewer"
     session["reauth_at"] = time.time()
     log_audit(email, "login_google")
     next_url = session.pop("reauth_next", None) or session.pop("login_next", None) or url_for("index")
@@ -1803,13 +1886,15 @@ def auth_callback():
 @app.get("/logout")
 def logout():
     email = current_user_email()
+    org_id = current_user_org_id()
     session.clear()
     if email and email != "unknown":
-        log_audit(email, "logout")
+        log_audit(email, "logout", org_id=org_id)
     return redirect(url_for("index"))
 
 @app.route("/settings", methods=["GET", "POST"])
 @login_required
+@role_required("admin")
 @reauth_required
 def settings():
     global FACILITY_CONFIG
@@ -1849,10 +1934,14 @@ def settings():
 
 @app.get("/reports")
 @login_required
+@role_required("admin", "reviewer", "viewer")
 @reauth_required
 def reports_index():
     user_email = current_user_email()
-    rows = fetch_reports_for_user(user_email)
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    rows = fetch_reports_for_org(org_id)
     report_rows = []
     for report in rows:
         try:
@@ -1872,10 +1961,14 @@ def reports_index():
 
 @app.get("/reports/<int:report_id>")
 @login_required
+@role_required("admin", "reviewer", "viewer")
 @reauth_required
 def report_detail(report_id: int):
     user_email = current_user_email()
-    report = fetch_report_for_user(report_id, user_email)
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    report = fetch_report_for_org(report_id, org_id)
     if not report:
         return jsonify({"error": "Report not found"}), 404
     log_audit(user_email, "report_view_json", report_id=report_id)
@@ -1883,8 +1976,15 @@ def report_detail(report_id: int):
 
 @app.get("/reports/<int:report_id>/view")
 @login_required
+@role_required("admin", "reviewer", "viewer")
 @reauth_required
 def report_view(report_id: int):
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    report = fetch_report_for_org(report_id, org_id)
+    if not report:
+        return jsonify({"error": "Report not found"}), 404
     log_audit(current_user_email(), "report_view_page", report_id=report_id)
     return render_template("report_view.html", report_id=report_id)
 
