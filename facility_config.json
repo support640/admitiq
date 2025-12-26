@@ -9,7 +9,20 @@
     ],
     "allow_cpap": true,
     "allow_bipap": false,
-    "allow_trach": false
+    "allow_trach": false,
+    "allow_vent": false,
+    "allow_high_flow": false,
+    "allow_iv_abx": false,
+    "allow_picc": false,
+    "allow_wound_vac": false,
+    "allow_tube_feeds": true,
+    "ng_allowed": false,
+    "max_assist_level": "2_assist",
+    "max_behavior_level": "mild",
+    "isolation_allowed": [
+      "contact",
+      "droplet"
+    ]
   },
   "geo": {
     "max_miles": 20.0,

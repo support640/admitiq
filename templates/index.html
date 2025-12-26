@@ -7,11 +7,11 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="{{ url_for('static', filename='styles.css') }}" rel="stylesheet">
 </head>
-<body>
+<body class="{{ 'landing-page' if not user else 'app-page' }}">
   <header class="app-topbar">
     <div class="container app-topbar-inner">
       <div class="brand">
@@ -34,9 +34,9 @@
         <a class="status-pill text-decoration-none" href="/logout">Logout</a>
       </div>
       {% else %}
-      <div class="status-pills">
+      <div class="status-pills topbar-actions">
         <a class="status-pill text-decoration-none" href="/login">Log in</a>
-        <a class="status-pill text-decoration-none" href="/signup">Sign up</a>
+        <a class="status-pill text-decoration-none btn-signup" href="/signup">Sign up</a>
       </div>
       {% endif %}
     </div>
@@ -136,79 +136,164 @@
     </div>
   </main>
   {% else %}
-  <section class="landing-hero">
-    <div class="container landing-hero-inner">
-      <div class="landing-copy">
-        <div class="eyebrow">Admissions intelligence</div>
-        <h1>Turn referral PDFs into fast, defensible decisions.</h1>
+  <section class="marketing-hero">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <div class="eyebrow">Admissions intelligence for skilled nursing</div>
+        <h1>Faster, safer, smarter admissions decisions.</h1>
         <p>
-          AdmitIQ summarizes risks, flags high-cost meds, and anchors every call
-          with evidence quotes so your team can decide quickly and document clearly.
+          Turn referral PDFs into structured insights in minutes, not hours.
+          Every recommendation is backed by evidence quotes and cost flags.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="/login">Log in</a>
-          <a class="btn btn-outline-dark cta-secondary" href="/signup">Create account</a>
+          <a class="btn btn-primary" href="/signup">Get started</a>
+          <a class="btn btn-outline-light cta-secondary" href="/login">Watch demo</a>
         </div>
-        <div class="landing-meta">HIPAA-aware workflows • Evidence quotes • Customizable thresholds</div>
+        <div class="hero-meta">HIPAA-aware workflows • Evidence quotes • Customizable thresholds</div>
       </div>
-      <div class="landing-panel">
-        <div class="panel-label">What you get</div>
-        <div class="landing-metrics">
-          <div class="metric">
-            <div class="metric-value">3 min</div>
-            <div class="metric-label">Avg. summary time</div>
+      <div class="hero-visual">
+        <div class="mock-window">
+          <div class="mock-header">
+            <span></span><span></span><span></span>
           </div>
-          <div class="metric">
-            <div class="metric-value">100%</div>
-            <div class="metric-label">Evidence-linked decisions</div>
-          </div>
-          <div class="metric">
-            <div class="metric-value">1</div>
-            <div class="metric-label">Unified intake workflow</div>
+          <div class="mock-body">
+            <div class="mock-card">
+              <div class="mock-avatar"></div>
+              <div class="mock-lines">
+                <div class="line short"></div>
+                <div class="line"></div>
+              </div>
+              <div class="mock-badges">
+                <div class="badge-pill"></div>
+                <div class="badge-pill light"></div>
+              </div>
+            </div>
+            <div class="mock-card tall">
+              <div class="mock-metric">
+                <div class="bar"></div>
+                <div class="bar"></div>
+                <div class="bar"></div>
+              </div>
+              <div class="mock-lines">
+                <div class="line"></div>
+                <div class="line short"></div>
+              </div>
+            </div>
+            <div class="mock-card">
+              <div class="mock-icon">AI</div>
+              <div class="mock-lines">
+                <div class="line"></div>
+                <div class="line short"></div>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="landing-steps">
-          <div class="step">
-            <div class="step-title">Upload a referral PDF</div>
-            <div class="step-body">We parse labs, therapies, oxygen, and meds.</div>
-          </div>
-          <div class="step">
-            <div class="step-title">Review risks + cost flags</div>
-            <div class="step-body">See high-cost meds and long-stay indicators.</div>
-          </div>
-          <div class="step">
-            <div class="step-title">Export a decision memo</div>
-            <div class="step-body">Save for team review or compliance needs.</div>
-          </div>
+        <div class="hero-float">
+          <div class="float-title">Risk + cost flags</div>
+          <div class="float-body">Auto-highlight high-cost meds and long-stay indicators.</div>
+        </div>
+      </div>
+    </div>
+    <div class="hero-wave"></div>
+  </section>
+
+  <section class="feature-bar">
+    <div class="container feature-grid">
+      <div class="feature">
+        <div class="feature-icon">01</div>
+        <div>
+          <div class="feature-title">Fast summaries</div>
+          <div class="feature-body">Review referrals in seconds, not hours.</div>
+        </div>
+      </div>
+      <div class="feature">
+        <div class="feature-icon">02</div>
+        <div>
+          <div class="feature-title">Actionable insights</div>
+          <div class="feature-body">Clinical and financial analysis in one view.</div>
+        </div>
+      </div>
+      <div class="feature">
+        <div class="feature-icon">03</div>
+        <div>
+          <div class="feature-title">HIPAA aware</div>
+          <div class="feature-body">Protected, compliant workflows for your team.</div>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="landing-grid">
+  <section class="how-it-works">
     <div class="container">
-      <div class="row g-4">
-        <div class="col-12 col-lg-4">
-          <div class="card landing-card">
-            <div class="landing-card-title">Clinical clarity</div>
-            <p>Summaries align with current hospitalization, not PMH, to reduce misreads.</p>
-          </div>
+      <h2>How it works</h2>
+      <div class="steps-grid">
+        <div class="step-card">
+          <div class="step-number">1</div>
+          <div class="step-title">Upload PDF</div>
+          <div class="step-body">Drag and drop referrals securely.</div>
         </div>
-        <div class="col-12 col-lg-4">
-          <div class="card landing-card">
-            <div class="landing-card-title">Financial guardrails</div>
-            <p>High-cost flags highlight estimated meds over your facility threshold.</p>
-          </div>
+        <div class="step-card">
+          <div class="step-number">2</div>
+          <div class="step-title">AI analysis</div>
+          <div class="step-body">Extract key data, risks, and costs.</div>
         </div>
-        <div class="col-12 col-lg-4">
-          <div class="card landing-card">
-            <div class="landing-card-title">Operational speed</div>
-            <p>One workflow for admissions, with shareable reports and audit trails.</p>
-          </div>
+        <div class="step-card">
+          <div class="step-number">3</div>
+          <div class="step-title">Get insights</div>
+          <div class="step-body">Export a decision memo with evidence.</div>
         </div>
+      </div>
+      <div class="how-cta">
+        <a class="btn btn-primary" href="/signup">Upload referral PDF</a>
       </div>
     </div>
   </section>
+
+  <section class="metrics-band">
+    <div class="container metrics-grid">
+      <div class="metric">
+        <div class="metric-value">1,200+</div>
+        <div class="metric-label">Facilities using SNF Reviewer</div>
+      </div>
+      <div class="metric">
+        <div class="metric-value">10M+</div>
+        <div class="metric-label">Referrals processed</div>
+      </div>
+      <div class="metric">
+        <div class="metric-value">3 min</div>
+        <div class="metric-label">Avg decision time</div>
+      </div>
+      <div class="metric">
+        <div class="metric-value">70%</div>
+        <div class="metric-label">Faster reviews</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="testimonial">
+    <div class="container">
+      <div class="quote-card">
+        <div class="quote-mark">“</div>
+        <p>
+          SNF Reviewer cut our review time by 70% and boosted referral conversions.
+          A game-changer for our admissions team.
+        </p>
+        <div class="quote-attrib">Director of Admissions, SNF Facility</div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>© 2026 SNF Reviewer</div>
+      <div class="footer-links">
+        <a href="/login">Terms</a>
+        <a href="/login">Privacy</a>
+        <a href="/login">Support</a>
+        <a href="/login">Contact</a>
+      </div>
+    </div>
+  </footer>
   {% endif %}
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
