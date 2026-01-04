@@ -97,6 +97,7 @@ function buildMissingCritical(data) {
   const therapy = data.therapy_needs || {};
   const diet = data.diet || {};
   const wound = data.wound_management || {};
+  const dialysis = data.dialysis || {};
 
   if (isUnknown(pay.primary)) missing.push("Primary payor");
   if (isUnknown(oxy.uses_oxygen)) missing.push("Oxygen use status");
@@ -110,6 +111,16 @@ function buildMissingCritical(data) {
   const hasPressureUlcer = !isUnknown(wound.pressure_ulcer) && wound.pressure_ulcer.toString().toLowerCase() !== "no";
   if (hasPressureUlcer && isUnknown(wound.pressure_ulcer_stage)) {
     missing.push("Pressure ulcer stage");
+  }
+
+  if (isUnknown(dialysis.requires_dialysis)) {
+    missing.push("Dialysis status");
+  } else if (!isUnknown(dialysis.requires_dialysis) && dialysis.requires_dialysis.toString().toLowerCase() !== "no") {
+    if (isUnknown(dialysis.dialysis_type)) missing.push("Dialysis type");
+    if (isUnknown(dialysis.frequency)) missing.push("Dialysis frequency");
+    if (isUnknown(dialysis.dialysis_location)) missing.push("Dialysis location");
+    if (isUnknown(dialysis.transport_required)) missing.push("Dialysis transport needs");
+    if (!dialysis.access_site || !dialysis.access_site.length) missing.push("Dialysis access site");
   }
 
   return missing;
@@ -200,6 +211,7 @@ function renderResult(data) {
   const diet = data.diet || {};
   const polst = data.polst_advance_directives || {};
   const tubes = data.tubes || {};
+  const dialysis = data.dialysis || {};
   const wound = data.wound_management || {};
   const therapy = data.therapy_needs || {};
   const fall = data.fall_risk || {};
@@ -390,6 +402,16 @@ function renderResult(data) {
               ${kvRow("G-tube", tubes.g_tube || "unknown")}
               <div class="mt-2"><div class="text-muted small">Other devices</div><div>${esc(tubes.other_devices || "unknown")}</div></div>
               ${evidenceBox(tubes.evidence_quote)}
+          `)}
+          ${accordionItem("acc_dialysis", "Dialysis", `
+              ${kvRow("Requires dialysis", dialysis.requires_dialysis || "unknown")}
+              ${kvRow("Type", dialysis.dialysis_type || "unknown")}
+              ${kvRow("Frequency", dialysis.frequency || "unknown")}
+              <div class="mt-2"><div class="text-muted small">Access site</div>${listItems(dialysis.access_site || [])}</div>
+              ${kvRow("Location", dialysis.dialysis_location || "unknown")}
+              ${kvRow("Transport required", dialysis.transport_required || "unknown")}
+              <div class="mt-2"><div class="text-muted small">Special considerations</div><div>${esc(dialysis.special_considerations || "unknown")}</div></div>
+              ${evidenceBox(dialysis.evidence_quote)}
           `)}
           ${accordionItem("acc_wounds", "Wound management", `
               ${kvRow("Active wounds", wound.has_active_wounds || "unknown")}

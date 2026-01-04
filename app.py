@@ -94,6 +94,7 @@ SECTION_LAYOUT = [
     "diet",
     "polst_advance_directives",
     "tubes",
+    "dialysis",
     "wound_management",
     "therapy_needs",
     "fall_risk",
@@ -822,6 +823,26 @@ ANALYSIS_SCHEMA = {
                 "required": ["ng_tube", "og_tube", "g_tube", "other_devices", "evidence_quote"]
             },
 
+            "dialysis": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "requires_dialysis": {"type": "string"},
+                    "dialysis_type": {"type": "string"},
+                    "frequency": {"type": "string"},
+                    "access_site": {"type": "array", "items": {"type": "string"}},
+                    "dialysis_location": {"type": "string"},
+                    "transport_required": {"type": "string"},
+                    "special_considerations": {"type": "string"},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "requires_dialysis", "dialysis_type", "frequency",
+                    "access_site", "dialysis_location", "transport_required",
+                    "special_considerations", "evidence_quote"
+                ]
+            },
+
             "wound_management": {
                 "type": "object",
                 "additionalProperties": False,
@@ -961,7 +982,7 @@ ANALYSIS_SCHEMA = {
             "decision", "score_0_100", "one_sentence_summary", "confidence_0_1",
             "patient_demographics", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
             "mental_status", "cognition", "social_risk", "oncology", "oxygen_dependency",
-            "allergies", "diet", "polst_advance_directives", "tubes", "wound_management", "therapy_needs", "fall_risk",
+            "allergies", "diet", "polst_advance_directives", "tubes", "dialysis", "wound_management", "therapy_needs", "fall_risk",
             "dme", "recent_labs_summary", "recent_surgical_history",
             "med_cost_status", "medications",
             "hazards", "risks_red_flags",
@@ -1433,6 +1454,26 @@ def derive_risks_and_decision(data: dict) -> dict:
         else:
             red_flags.append("LAL mattress recommended due to wound severity.")
 
+    # Dialysis risk signals
+    dialysis = data.get("dialysis", {}) or {}
+    requires_dialysis = norm_str(dialysis.get("requires_dialysis", ""))
+    dialysis_type = norm_str(dialysis.get("dialysis_type", ""))
+    dialysis_location = norm_str(dialysis.get("dialysis_location", ""))
+    transport_required = norm_str(dialysis.get("transport_required", ""))
+    dialysis_notes = norm_str(dialysis.get("special_considerations", ""))
+
+    if not is_unknown(requires_dialysis) and requires_dialysis not in ("no",):
+        discharge_barriers = True
+        red_flags.append("Dialysis required; verify facility capability and scheduling.")
+        if dialysis_type:
+            red_flags.append(f"Dialysis type: {dialysis.get('dialysis_type')}.")
+        if dialysis_location:
+            red_flags.append(f"Dialysis location: {dialysis.get('dialysis_location')}.")
+        if transport_required in ("yes", "y", "true"):
+            red_flags.append("Dialysis transport required; confirm availability.")
+        if dialysis_notes and dialysis_notes not in UNKNOWN_STRINGS:
+            red_flags.append("Dialysis complications/access issues noted.")
+
     # Oncology red flags
     onc = data.get("oncology", {}) or {}
     active_chemo = norm_str(onc.get("active_chemo", ""))
@@ -1550,6 +1591,8 @@ def derive_risks_and_decision(data: dict) -> dict:
         reasons.append("CPAP/BiPAP noted; confirm staffing/equipment support.")
     if lal == "yes":
         reasons.append("LAL mattress recommended due to wound severity; confirm wound care resources.")
+    if not is_unknown(requires_dialysis) and requires_dialysis not in ("no",):
+        reasons.append("Dialysis required; confirm capability, scheduling, and transport.")
 
     return {
         "derived": {
@@ -1665,6 +1708,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "- Include implied fall language (slipping/sliding from chair, found on floor, loss of balance, dizziness/orthostatics).\n\n"
             "OXYGEN:\n"
             "- Extract liters/min and delivery method; include CPAP/BiPAP if noted.\n\n"
+            "DIALYSIS:\n"
+            "- Capture dialysis status, type (hemo vs peritoneal), frequency, access site, location, transport, and any complications.\n\n"
             "SOCIAL / DISCHARGE RISK:\n"
             "- Flag homelessness, hoarding, APS, lack of caregiver support, unsafe home.\n\n"
             "ONCOLOGY:\n"
@@ -1848,6 +1893,8 @@ def analyze():
         "- Include implied fall language (slipping/sliding from chair, found on floor, loss of balance, dizziness/orthostatics).\n\n"
         "OXYGEN:\n"
         "- Extract liters/min and delivery method; include CPAP/BiPAP if noted.\n\n"
+        "DIALYSIS:\n"
+        "- Capture dialysis status, type (hemo vs peritoneal), frequency, access site, location, transport, and any complications.\n\n"
         "THERAPY FUNCTION:\n"
         "- For PT/OT/ST, include current functional level if stated (e.g., max assist, mod assist, min assist, SBA, independent).\n\n"
         "DIET / FEEDING:\n"
