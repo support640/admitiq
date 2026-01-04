@@ -1719,28 +1719,32 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "Return ONLY valid JSON matching the schema."
         )
 
-        resp = client.responses.create(
-            model=MODEL,
-            input=[
-                {"role": "system", "content": [{"type": "input_text", "text": system_text}]},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "input_text", "text": f"Facility profile:\n{facility_profile}"},
-                        {"type": "input_file", "file_id": file_id},
-                    ],
+        try:
+            resp = client.responses.create(
+                model=MODEL,
+                input=[
+                    {"role": "system", "content": [{"type": "input_text", "text": system_text}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": f"Facility profile:\n{facility_profile}"},
+                            {"type": "input_file", "file_id": file_id},
+                        ],
+                    },
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": ANALYSIS_SCHEMA["name"],
+                        "schema": ANALYSIS_SCHEMA["schema"],
+                        "strict": True
+                    }
                 },
-            ],
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": ANALYSIS_SCHEMA["name"],
-                    "schema": ANALYSIS_SCHEMA["schema"],
-                    "strict": True
-                }
-            },
-            temperature=0.2
-        )
+                temperature=0.2
+            )
+        except Exception as e:
+            app.logger.exception("OpenAI analysis failed in background job: %s", e)
+            raise
 
         data = safe_json_load(resp.output_text)
         if not data:
@@ -1782,6 +1786,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
 
         update_job(job_id, status="done", progress=100, message="Complete", result=data)
     except Exception as e:
+        app.logger.exception("run_analysis_job failed: %s", e)
         update_job(job_id, status="error", error=str(e))
 
 def stream_job(job_id: str):
