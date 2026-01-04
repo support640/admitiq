@@ -230,6 +230,14 @@ def normalize_database_url(url: str) -> str:
         return url.replace("postgres://", "postgresql+psycopg2://", 1)
     return url
 
+def mask_api_key(key: str) -> str:
+    if not key:
+        return ""
+    key = key.strip()
+    if len(key) <= 8:
+        return "***"
+    return f"{key[:7]}...{key[-4:]}"
+
 DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", "")) or f"sqlite:///{REPORTS_DB}"
 engine_kwargs = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite:///"):
@@ -1742,8 +1750,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
                 },
                 temperature=0.2
             )
-        except Exception as e:
-            app.logger.exception("OpenAI analysis failed in background job: %s", e)
+        except Exception:
+            app.logger.exception("OpenAI analysis failed in background job")
             raise
 
         data = safe_json_load(resp.output_text)
@@ -1786,7 +1794,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
 
         update_job(job_id, status="done", progress=100, message="Complete", result=data)
     except Exception as e:
-        app.logger.exception("run_analysis_job failed: %s", e)
+        app.logger.exception("run_analysis_job failed")
         update_job(job_id, status="error", error=str(e))
 
 def stream_job(job_id: str):
@@ -1839,6 +1847,21 @@ def index():
         max_oxygen_lpm=max_oxygen_lpm(),
         high_cost_threshold=high_cost_threshold(),
     )
+
+@app.get("/diagnostics/openai")
+@login_required
+@role_required("admin")
+def diagnostics_openai():
+    api_key = os.getenv("OPENAI_API_KEY", "")
+    return jsonify({
+        "has_api_key": bool(api_key),
+        "api_key_hint": mask_api_key(api_key),
+        "openai_org": os.getenv("OPENAI_ORG", ""),
+        "openai_project": os.getenv("OPENAI_PROJECT", ""),
+        "openai_base_url": os.getenv("OPENAI_BASE_URL", ""),
+        "model": MODEL,
+        "meds_model": MEDS_MODEL,
+    })
 
 @app.post("/analyze")
 @login_required
