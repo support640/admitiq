@@ -477,7 +477,7 @@ def role_required(*roles: str):
             user = session.get("user")
             if not user:
                 return redirect(url_for("login_page", next=request.path))
-            if current_user_role() not in roles:
+            if not is_global_admin() and current_user_role() not in roles:
                 if request.path.startswith("/analyze"):
                     return jsonify({"error": "Insufficient permissions"}), 403
                 return jsonify({"error": "Insufficient permissions"}), 403
