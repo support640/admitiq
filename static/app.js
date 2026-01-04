@@ -96,6 +96,7 @@ function buildMissingCritical(data) {
   const oxy = data.oxygen_dependency || {};
   const therapy = data.therapy_needs || {};
   const diet = data.diet || {};
+  const wound = data.wound_management || {};
 
   if (isUnknown(pay.primary)) missing.push("Primary payor");
   if (isUnknown(oxy.uses_oxygen)) missing.push("Oxygen use status");
@@ -104,6 +105,12 @@ function buildMissingCritical(data) {
   if (isUnknown(therapy.ot_function_level)) missing.push("OT function level");
   if (isUnknown(therapy.st_function_level)) missing.push("ST function level");
   if (isUnknown(diet.feeding_assistance)) missing.push("Feeding assistance");
+  if (isUnknown(wound.has_active_wounds)) missing.push("Active wounds status");
+
+  const hasPressureUlcer = !isUnknown(wound.pressure_ulcer) && wound.pressure_ulcer.toString().toLowerCase() !== "no";
+  if (hasPressureUlcer && isUnknown(wound.pressure_ulcer_stage)) {
+    missing.push("Pressure ulcer stage");
+  }
 
   return missing;
 }
@@ -193,6 +200,7 @@ function renderResult(data) {
   const diet = data.diet || {};
   const polst = data.polst_advance_directives || {};
   const tubes = data.tubes || {};
+  const wound = data.wound_management || {};
   const therapy = data.therapy_needs || {};
   const fall = data.fall_risk || {};
   const dme = data.dme || {};
@@ -249,14 +257,7 @@ function renderResult(data) {
         </div>
 
         <div class="row g-2 mt-3">
-          <div class="col-12 col-md-4">
-            <div class="kpi">
-              <div class="text-muted small">Facility score</div>
-              <div class="fs-2 fw-bold">${esc(data.final_score_0_100)}/100</div>
-              <div class="text-muted small">Deterministic framework</div>
-            </div>
-          </div>
-          <div class="col-12 col-md-8">
+          <div class="col-12">
             <div class="kpi h-100">
               <div class="d-flex flex-wrap gap-2">
                 ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
@@ -389,6 +390,15 @@ function renderResult(data) {
               ${kvRow("G-tube", tubes.g_tube || "unknown")}
               <div class="mt-2"><div class="text-muted small">Other devices</div><div>${esc(tubes.other_devices || "unknown")}</div></div>
               ${evidenceBox(tubes.evidence_quote)}
+          `)}
+          ${accordionItem("acc_wounds", "Wound management", `
+              ${kvRow("Active wounds", wound.has_active_wounds || "unknown")}
+              ${kvRow("Pressure ulcer", wound.pressure_ulcer || "unknown")}
+              ${kvRow("Pressure ulcer stage", wound.pressure_ulcer_stage || "unknown")}
+              ${kvRow("Stage 2 count", (wound.pressure_ulcer_stage2_count ?? "unknown"))}
+              <div class="mt-2"><div class="text-muted small">Other wound types</div>${listItems(wound.other_wound_types || [])}</div>
+              ${kvRow("LAL recommended", wound.lal_recommended || "unknown")}
+              ${evidenceBox(wound.evidence_quote)}
           `)}
           ${accordionItem("acc_social", "Social / Psychosocial risk", `
               ${kvRow("Homelessness", social.homelessness || "unknown")}

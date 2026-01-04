@@ -41,7 +41,6 @@
                   <th>ID</th>
                   <th>Patient</th>
                   <th>Decision</th>
-                  <th>Score</th>
                   <th>Created</th>
                   <th></th>
                 </tr>
@@ -52,7 +51,6 @@
                     <td class="fw-semibold">#{{ row.id }}</td>
                     <td>{{ row.patient_name }}</td>
                     <td class="text-capitalize">{{ row.final_decision }}</td>
-                    <td>{{ row.final_score if row.final_score is not none else "unknown" }}</td>
                     <td>{{ row.created_at }}</td>
                     <td>
                       <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>

@@ -94,6 +94,7 @@ SECTION_LAYOUT = [
     "diet",
     "polst_advance_directives",
     "tubes",
+    "wound_management",
     "therapy_needs",
     "fall_risk",
     "dme",
@@ -821,6 +822,25 @@ ANALYSIS_SCHEMA = {
                 "required": ["ng_tube", "og_tube", "g_tube", "other_devices", "evidence_quote"]
             },
 
+            "wound_management": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "has_active_wounds": {"type": "string"},
+                    "pressure_ulcer": {"type": "string"},
+                    "pressure_ulcer_stage": {"type": "string", "enum": ["1", "2", "3", "4", "unknown", "n/a"]},
+                    "pressure_ulcer_stage2_count": {"type": ["integer", "null"], "minimum": 0},
+                    "other_wound_types": {"type": "array", "items": {"type": "string"}},
+                    "lal_recommended": {"type": "string", "enum": ["yes", "no", "unknown"]},
+                    "evidence_quote": {"type": "string"}
+                },
+                "required": [
+                    "has_active_wounds", "pressure_ulcer", "pressure_ulcer_stage",
+                    "pressure_ulcer_stage2_count", "other_wound_types",
+                    "lal_recommended", "evidence_quote"
+                ]
+            },
+
             "therapy_needs": {
                 "type": "object",
                 "additionalProperties": False,
@@ -941,7 +961,7 @@ ANALYSIS_SCHEMA = {
             "decision", "score_0_100", "one_sentence_summary", "confidence_0_1",
             "patient_demographics", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
             "mental_status", "cognition", "social_risk", "oncology", "oxygen_dependency",
-            "allergies", "diet", "polst_advance_directives", "tubes", "therapy_needs", "fall_risk",
+            "allergies", "diet", "polst_advance_directives", "tubes", "wound_management", "therapy_needs", "fall_risk",
             "dme", "recent_labs_summary", "recent_surgical_history",
             "med_cost_status", "medications",
             "hazards", "risks_red_flags",
@@ -1379,6 +1399,40 @@ def derive_risks_and_decision(data: dict) -> dict:
         discharge_barriers = True
         red_flags.append("Home safety concerns noted (discharge barrier).")
 
+    # Wounds / LAL needs
+    wound = data.get("wound_management", {}) or {}
+    has_wounds = norm_str(wound.get("has_active_wounds", ""))
+    pressure_ulcer = norm_str(wound.get("pressure_ulcer", ""))
+    other_wounds = wound.get("other_wound_types", []) or []
+    lal = norm_str(wound.get("lal_recommended", ""))
+    stage_raw = norm_str(wound.get("pressure_ulcer_stage", ""))
+    stage2_count = wound.get("pressure_ulcer_stage2_count")
+    stage2_num = None
+    if stage2_count is not None and stage2_count != "":
+        try:
+            stage2_num = int(stage2_count)
+        except (TypeError, ValueError):
+            stage2_num = None
+
+    active_wound = False
+    if not is_unknown(has_wounds) and has_wounds not in ("no",):
+        active_wound = True
+    if not is_unknown(pressure_ulcer) and pressure_ulcer not in ("no",):
+        active_wound = True
+    if any(not is_unknown(w) for w in other_wounds):
+        active_wound = True
+
+    if active_wound:
+        discharge_barriers = True
+        red_flags.append("Active wounds noted; may require wound care and delay discharge.")
+    if lal == "yes":
+        if stage_raw in ("3", "4"):
+            red_flags.append(f"Pressure ulcer stage {stage_raw} → LAL mattress recommended.")
+        elif stage2_num and stage2_num >= 2:
+            red_flags.append("Multiple stage 2 pressure ulcers → LAL mattress recommended.")
+        else:
+            red_flags.append("LAL mattress recommended due to wound severity.")
+
     # Oncology red flags
     onc = data.get("oncology", {}) or {}
     active_chemo = norm_str(onc.get("active_chemo", ""))
@@ -1426,7 +1480,7 @@ def derive_risks_and_decision(data: dict) -> dict:
     else:
         if fall_status == "high":
             safety_risk = "high"
-        elif fall_status in ("moderate", "medium") or "oxygen" in " ".join(red_flags).lower():
+        elif fall_status in ("moderate", "medium") or "oxygen" in " ".join(red_flags).lower() or lal == "yes":
             safety_risk = "medium"
 
     financial_risk = "low"
@@ -1453,6 +1507,7 @@ def derive_risks_and_decision(data: dict) -> dict:
             active_rad not in ("no", "none", "unknown", ""),
             fall_status in ("high", "moderate", "medium"),
             "oxygen" in " ".join(red_flags).lower(),
+            lal == "yes",
         ])
         final_decision = "needs_review" if major else "accept"
 
@@ -1493,6 +1548,8 @@ def derive_risks_and_decision(data: dict) -> dict:
         reasons.append("Active oncology treatment noted; verify capability and coverage.")
     if cpap_bipap and cpap_bipap not in ("none", "no", "unknown"):
         reasons.append("CPAP/BiPAP noted; confirm staffing/equipment support.")
+    if lal == "yes":
+        reasons.append("LAL mattress recommended due to wound severity; confirm wound care resources.")
 
     return {
         "derived": {
@@ -1524,6 +1581,38 @@ def add_missing_info_questions(data: dict) -> None:
             questions.append(q)
 
     data["missing_info_questions"] = questions
+
+def apply_wound_rules(data: dict) -> None:
+    wound = data.get("wound_management")
+    if not isinstance(wound, dict):
+        return
+
+    stage_raw = norm_str(wound.get("pressure_ulcer_stage", ""))
+    stage_num = int(stage_raw) if stage_raw in ("1", "2", "3", "4") else None
+
+    stage2_count = wound.get("pressure_ulcer_stage2_count")
+    stage2_num = None
+    if stage2_count is not None and stage2_count != "":
+        try:
+            stage2_num = int(stage2_count)
+        except (TypeError, ValueError):
+            stage2_num = None
+
+    multiple_stage2 = stage2_num is not None and stage2_num >= 2
+    has_wounds = norm_str(wound.get("has_active_wounds", ""))
+    pressure_ulcer = norm_str(wound.get("pressure_ulcer", ""))
+
+    if stage_num and stage_num >= 3:
+        wound["lal_recommended"] = "yes"
+    elif multiple_stage2:
+        wound["lal_recommended"] = "yes"
+    elif stage_num in (1, 2):
+        wound["lal_recommended"] = "no"
+    elif pressure_ulcer in ("no", "none") or has_wounds in ("no", "none"):
+        wound["lal_recommended"] = "no"
+    else:
+        if norm_str(wound.get("lal_recommended", "")) not in ("yes", "no"):
+            wound["lal_recommended"] = "unknown"
 
 def update_job(job_id: str, **updates: Any) -> None:
     with JOB_LOCK:
@@ -1560,6 +1649,11 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "PRIMARY DIAGNOSIS:\n"
             "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
             "- Do NOT use PMH as the primary diagnosis.\n\n"
+            "WOUNDS:\n"
+            "- Identify active wounds (skin tears, pressure/decubitus ulcers, MASD, surgical wounds).\n"
+            "- If pressure ulcer present, capture stage (1-4). If multiple stage 2 ulcers, set pressure_ulcer_stage2_count >= 2.\n"
+            "- List other wound types in other_wound_types.\n"
+            "- Set lal_recommended to 'unknown' if not clear; deterministic rules will override.\n\n"
             "PAYERS (EXACT):\n"
             "- Copy payer names EXACTLY as written under coverage fields.\n"
             "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
@@ -1621,6 +1715,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             data["medications"] = merge_med_lists(data.get("medications", []), chunked)
 
         add_missing_info_questions(data)
+        apply_wound_rules(data)
 
         update_job(job_id, progress=75, message="Estimating medication costs")
         apply_med_cost_flags(data)
@@ -1734,10 +1829,15 @@ def analyze():
         "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
         "The PDF may be long; you MUST scan the entire document.\n"
         "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
-        "PRIMARY DIAGNOSIS:\n"
-        "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
-        "- Do NOT use PMH as the primary diagnosis.\n\n"
-        "PAYERS (EXACT):\n"
+            "PRIMARY DIAGNOSIS:\n"
+            "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
+            "- Do NOT use PMH as the primary diagnosis.\n\n"
+            "WOUNDS:\n"
+            "- Identify active wounds (skin tears, pressure/decubitus ulcers, MASD, surgical wounds).\n"
+            "- If pressure ulcer present, capture stage (1-4). If multiple stage 2 ulcers, set pressure_ulcer_stage2_count >= 2.\n"
+            "- List other wound types in other_wound_types.\n"
+            "- Set lal_recommended to 'unknown' if not clear; deterministic rules will override.\n\n"
+            "PAYERS (EXACT):\n"
         "- Copy payer names EXACTLY as written under coverage fields.\n"
         "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
         "MEDICATIONS (DO NOT MISS):\n"
@@ -1805,6 +1905,7 @@ def analyze():
         data["medications"] = merge_med_lists(data.get("medications", []), chunked_meds)
 
     add_missing_info_questions(data)
+    apply_wound_rules(data)
 
     # Step 2: ChatGPT-based monthly cost estimate + deterministic >$3500 flag
     try:
