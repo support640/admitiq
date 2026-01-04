@@ -45,7 +45,7 @@ class PHIRedactionFilter(logging.Filter):
         return True
 
 app.logger.addFilter(PHIRedactionFilter())
-
+#
 client = OpenAI()
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
 MEDS_MODEL = os.getenv("OPENAI_MEDS_MODEL", "gpt-4o-mini")
