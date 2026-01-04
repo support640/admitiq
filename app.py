@@ -147,6 +147,12 @@ REPORTS_DB = os.getenv("REPORTS_DB", "reports.sqlite")
 MED_COST_CACHE_DB = os.getenv("MED_COST_CACHE_DB", "med_cost_cache.sqlite")
 SERPAPI_KEY = os.getenv("SERPAPI_KEY", "")
 SERPAPI_RESULTS = int(os.getenv("SERPAPI_RESULTS", "5"))
+_SERPAPI_SITE_FILTER_RAW = os.getenv("SERPAPI_SITE_FILTER", "goodrx.com").strip()
+if _SERPAPI_SITE_FILTER_RAW.lower() in ("none", "off", "false", "0"):
+    _SERPAPI_SITE_FILTER_RAW = ""
+SERPAPI_SITE_FILTER = _SERPAPI_SITE_FILTER_RAW
+SERPAPI_LOCATION = os.getenv("SERPAPI_LOCATION", "").strip()
+SERPAPI_USE_AI_OVERVIEW = os.getenv("SERPAPI_USE_AI_OVERVIEW", "true").lower() in ("1", "true", "yes")
 
 def init_geocode_cache():
     with sqlite3.connect(GEOCODE_CACHE_DB) as conn:
@@ -553,6 +559,61 @@ def extract_dollar_amounts(text: str) -> list[float]:
         except ValueError:
             continue
     return amounts
+
+def default_serpapi_location() -> str:
+    if SERPAPI_LOCATION:
+        return SERPAPI_LOCATION
+    addr = facility_address()
+    if not addr:
+        return ""
+    zip_match = re.search(r"\b\d{5}(?:-\d{4})?\b", addr)
+    if zip_match:
+        return zip_match.group(0)
+    if re.search(r"\bCA\b", addr):
+        return "California"
+    return addr
+
+def collect_serpapi_texts(data: dict) -> list[str]:
+    texts: list[str] = []
+    if not isinstance(data, dict):
+        return texts
+
+    if SERPAPI_USE_AI_OVERVIEW:
+        ai = data.get("ai_overview")
+        if isinstance(ai, dict):
+            texts.append(ai.get("text", ""))
+            sources = ai.get("sources") or []
+            if isinstance(sources, list):
+                for s in sources:
+                    if isinstance(s, dict):
+                        texts.append(s.get("snippet", ""))
+                        texts.append(s.get("title", ""))
+        elif isinstance(ai, list):
+            for chunk in ai:
+                if isinstance(chunk, dict):
+                    texts.append(chunk.get("text", ""))
+
+    answer_box = data.get("answer_box")
+    if isinstance(answer_box, dict):
+        texts.append(answer_box.get("snippet", ""))
+        texts.append(answer_box.get("answer", ""))
+        texts.append(answer_box.get("title", ""))
+        if isinstance(answer_box.get("list"), list):
+            texts.extend([str(v) for v in answer_box.get("list") if v is not None])
+
+    knowledge_graph = data.get("knowledge_graph")
+    if isinstance(knowledge_graph, dict):
+        texts.append(knowledge_graph.get("description", ""))
+        attrs = knowledge_graph.get("attributes")
+        if isinstance(attrs, dict):
+            texts.extend([str(v) for v in attrs.values() if v is not None])
+
+    for item in (data.get("organic_results") or [])[:SERPAPI_RESULTS]:
+        if isinstance(item, dict):
+            texts.append(item.get("snippet", ""))
+            texts.append(item.get("title", ""))
+
+    return [t for t in texts if t]
 
 def parse_lpm_value(lpm_text: str) -> float | None:
     if not lpm_text:
@@ -1123,15 +1184,21 @@ def serpapi_search_costs(med_name: str) -> dict[str, Any] | None:
                 pass
 
     query = f"{med_name} monthly cost"
+    if SERPAPI_SITE_FILTER:
+        query = f"site:{SERPAPI_SITE_FILTER} {query}"
     try:
+        params = {
+            "engine": "google",
+            "q": query,
+            "api_key": SERPAPI_KEY,
+            "num": SERPAPI_RESULTS,
+        }
+        location = default_serpapi_location()
+        if location:
+            params["location"] = location
         resp = REQUESTS_SESSION.get(
             "https://serpapi.com/search.json",
-            params={
-                "engine": "google",
-                "q": query,
-                "api_key": SERPAPI_KEY,
-                "num": SERPAPI_RESULTS,
-            },
+            params=params,
             timeout=20
         )
         resp.raise_for_status()
@@ -1140,11 +1207,7 @@ def serpapi_search_costs(med_name: str) -> dict[str, Any] | None:
         app.logger.warning("SerpAPI request failed for %s: %s", med_name, e)
         return None
 
-    texts = []
-    for item in (data.get("organic_results") or [])[:SERPAPI_RESULTS]:
-        texts.append(item.get("snippet", ""))
-        texts.append(item.get("title", ""))
-    raw = " ".join(t for t in texts if t)
+    raw = " ".join(collect_serpapi_texts(data))
     amounts = extract_dollar_amounts(raw)
     if not amounts:
         return None
@@ -1152,6 +1215,12 @@ def serpapi_search_costs(med_name: str) -> dict[str, Any] | None:
     low = min(amounts)
     high = max(amounts)
     uncertainty = "high" if len(amounts) < 2 else "medium"
+    source_bits = ["SerpAPI Google snippets"]
+    if SERPAPI_SITE_FILTER:
+        source_bits.append(f"site:{SERPAPI_SITE_FILTER}")
+    if SERPAPI_USE_AI_OVERVIEW:
+        source_bits.append("AI overview")
+    source_note = " + ".join(source_bits)
     result = {
         "input_name": med_name,
         "normalized_name": normalized,
@@ -1159,7 +1228,7 @@ def serpapi_search_costs(med_name: str) -> dict[str, Any] | None:
         "estimated_monthly_cost_high_usd": high,
         "uncertainty": uncertainty,
         "needs_manual_price_check": True,
-        "rationale": "Estimated from SerpAPI Google snippets; verify with contract pricing."
+        "rationale": f"Estimated from {source_note}; verify with contract pricing."
     }
 
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
