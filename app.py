@@ -664,12 +664,13 @@ ANALYSIS_SCHEMA = {
                 "additionalProperties": False,
                 "properties": {
                     "name": {"type": "string"},
+                    "gender": {"type": "string"},
                     "age": {"type": ["integer", "null"]},
                     "height": {"type": "string"},
                     "weight": {"type": "string"},
                     "evidence_quote": {"type": "string"}
                 },
-                "required": ["name", "age", "height", "weight", "evidence_quote"]
+                "required": ["name", "gender", "age", "height", "weight", "evidence_quote"]
             },
 
             "address": {
@@ -1697,6 +1698,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
             "The PDF may be long; you MUST scan the entire document.\n"
             "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
+            "DEMOGRAPHICS:\n"
+            "- Capture gender/sex if stated.\n\n"
             "PRIMARY DIAGNOSIS:\n"
             "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
             "- Do NOT use PMH as the primary diagnosis.\n\n"
@@ -1902,7 +1905,9 @@ def analyze():
         "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
         "The PDF may be long; you MUST scan the entire document.\n"
         "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
-            "PRIMARY DIAGNOSIS:\n"
+        "DEMOGRAPHICS:\n"
+        "- Capture gender/sex if stated.\n\n"
+        "PRIMARY DIAGNOSIS:\n"
             "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
             "- Do NOT use PMH as the primary diagnosis.\n\n"
             "WOUNDS:\n"

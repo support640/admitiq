@@ -304,11 +304,15 @@ function renderResult(data) {
     </div>
   `;
 
+  const gender = demo.gender || "";
+  const genderSuffix = gender && !isUnknown(gender) ? ` (${gender})` : "";
+  const nameLine = `${demo.name || "unknown"}${genderSuffix}`;
+
   const snapshot = `
     <div class="card shadow-sm border-0 mb-3">
       <div class="card-body p-4">
         <div class="h6 mb-3">Snapshot</div>
-        ${kvRow("Name", demo.name || "unknown")}
+        ${kvRow("Name", nameLine)}
         ${kvRow("Age", (demo.age ?? "unknown"))}
         ${kvRow("Height", demo.height || "unknown")}
         ${kvRow("Weight", demo.weight || "unknown")}
