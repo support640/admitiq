@@ -645,108 +645,575 @@ def safe_json_load(s: str) -> dict:
     except json.JSONDecodeError:
         return {}
 
+def value_or_unknown(value: Any, allow_empty: bool = False) -> str:
+    if value is None:
+        return "unknown"
+    text = str(value).strip()
+    if not text and not allow_empty:
+        return "unknown"
+    return text
+
+def normalize_risk(value: Any, default: str = "low") -> str:
+    val = norm_str(value)
+    if val in ("low", "medium", "high"):
+        return val
+    return default
+
+def evidence_list_to_quote(evidence: Any) -> str:
+    if not isinstance(evidence, list) or not evidence:
+        return "unknown"
+    parts = []
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        quote = (item.get("quote") or "").strip()
+        if not quote:
+            continue
+        source = (item.get("source_field") or "").strip()
+        page = item.get("page")
+        prefix_bits = []
+        if source:
+            prefix_bits.append(source)
+        if page is not None:
+            prefix_bits.append(f"p{page}")
+        prefix = " ".join(prefix_bits)
+        if prefix:
+            parts.append(f"{prefix}: {quote}")
+        else:
+            parts.append(quote)
+    return " | ".join(parts) if parts else "unknown"
+
+def coerce_meds_only_items(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return []
+    normalized = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name_raw") or item.get("name") or "unknown"
+        normalized.append({
+            "name": value_or_unknown(name),
+            "dose": value_or_unknown(item.get("dose")),
+            "frequency": value_or_unknown(item.get("frequency")),
+            "route": value_or_unknown(item.get("route")),
+            "high_cost_risk": "low",
+            "complexity": "low",
+            "notes": "",
+            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+        })
+    return normalized
+
+def coerce_analysis_payload(data: dict) -> dict:
+    if not isinstance(data, dict):
+        return {}
+    pdx = data.get("patient_demographics", {})
+    if not isinstance(pdx, dict) or "evidence" not in pdx:
+        return data
+
+    v1 = dict(data)
+    v1["patient_demographics"] = {
+        "name": value_or_unknown(pdx.get("name")),
+        "gender": value_or_unknown(pdx.get("gender")),
+        "age": pdx.get("age"),
+        "height": value_or_unknown(pdx.get("height")),
+        "weight": value_or_unknown(pdx.get("weight")),
+        "evidence_quote": evidence_list_to_quote(pdx.get("evidence")),
+    }
+
+    addr = data.get("address", {}) or {}
+    v1["address"] = {
+        "raw": value_or_unknown(addr.get("raw")),
+        "evidence_quote": evidence_list_to_quote(addr.get("evidence")),
+    }
+
+    pay = data.get("payors", {}) or {}
+    v1["payors"] = {
+        "primary": value_or_unknown(pay.get("primary")),
+        "primary_source_field": value_or_unknown(pay.get("primary_source_field")),
+        "primary_evidence_quote": evidence_list_to_quote(pay.get("primary_evidence")),
+        "secondary": value_or_unknown(pay.get("secondary")),
+        "secondary_source_field": value_or_unknown(pay.get("secondary_source_field")),
+        "secondary_evidence_quote": evidence_list_to_quote(pay.get("secondary_evidence")),
+    }
+
+    primary_dx = data.get("primary_diagnosis", {}) or {}
+    v1["primary_diagnosis"] = {
+        "diagnosis": value_or_unknown(primary_dx.get("diagnosis")),
+        "evidence_quote": evidence_list_to_quote(primary_dx.get("evidence")),
+    }
+
+    secondary_dx = data.get("secondary_diagnoses", {}) or {}
+    v1["secondary_diagnoses"] = {
+        "items": secondary_dx.get("items") or [],
+        "evidence_quote": evidence_list_to_quote(secondary_dx.get("evidence")),
+    }
+
+    mental = data.get("mental_status", {}) or {}
+    v1["mental_status"] = {
+        "summary": value_or_unknown(mental.get("summary")),
+        "evidence_quote": evidence_list_to_quote(mental.get("evidence")),
+    }
+
+    cog = data.get("cognition", {}) or {}
+    v1["cognition"] = {
+        "ao_x": value_or_unknown(cog.get("ao_x")),
+        "capacity_concerns": value_or_unknown(cog.get("capacity_concerns")),
+        "dpoa_present": value_or_unknown(cog.get("dpoa_present")),
+        "decision_maker": value_or_unknown(cog.get("decision_maker")),
+        "evidence_quote": evidence_list_to_quote(cog.get("evidence")),
+    }
+
+    social = data.get("social_risk", {}) or {}
+    v1["social_risk"] = {
+        "homelessness": value_or_unknown(social.get("homelessness")),
+        "hoarding": value_or_unknown(social.get("hoarding")),
+        "aps_open_case": value_or_unknown(social.get("aps_open_case")),
+        "caregiver_support": value_or_unknown(social.get("caregiver_support")),
+        "home_safety_concerns": value_or_unknown(social.get("home_safety_concerns")),
+        "psychosocial_notes": value_or_unknown(social.get("psychosocial_notes")),
+        "evidence_quote": evidence_list_to_quote(social.get("evidence")),
+    }
+
+    onc = data.get("oncology", {}) or {}
+    v1["oncology"] = {
+        "history_of_cancer": value_or_unknown(onc.get("history_of_cancer")),
+        "active_chemo": value_or_unknown(onc.get("active_chemo")),
+        "active_radiation": value_or_unknown(onc.get("active_radiation")),
+        "oncology_meds": onc.get("oncology_meds") or [],
+        "evidence_quote": evidence_list_to_quote(onc.get("evidence")),
+    }
+
+    oxy = data.get("oxygen_dependency", {}) or {}
+    v1["oxygen_dependency"] = {
+        "uses_oxygen": value_or_unknown(oxy.get("uses_oxygen")),
+        "liters_per_min": value_or_unknown(oxy.get("liters_per_min")),
+        "delivery_method": value_or_unknown(oxy.get("delivery_method")),
+        "cpap_or_bipap": value_or_unknown(oxy.get("cpap_or_bipap")),
+        "evidence_quote": evidence_list_to_quote(oxy.get("evidence")),
+    }
+
+    allergies = data.get("allergies", {}) or {}
+    allergy_items = []
+    for item in (allergies.get("items") or []):
+        if not isinstance(item, dict):
+            continue
+        allergy_items.append({
+            "allergen": value_or_unknown(item.get("allergen")),
+            "reaction": value_or_unknown(item.get("reaction")),
+            "severity": normalize_risk(item.get("severity")),
+            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+        })
+    v1["allergies"] = allergy_items
+
+    diet = data.get("diet", {}) or {}
+    v1["diet"] = {
+        "diet_order": value_or_unknown(diet.get("diet_order")),
+        "texture_or_consistency": value_or_unknown(diet.get("texture_or_consistency")),
+        "feeding_assistance": value_or_unknown(diet.get("feeding_assistance")),
+        "evidence_quote": evidence_list_to_quote(diet.get("evidence")),
+    }
+
+    polst = data.get("polst_advance_directives", {}) or {}
+    v1["polst_advance_directives"] = {
+        "code_status": value_or_unknown(polst.get("code_status")),
+        "polst_present": value_or_unknown(polst.get("polst_present")),
+        "advance_directive": value_or_unknown(polst.get("advance_directive")),
+        "healthcare_decision_maker": value_or_unknown(polst.get("healthcare_decision_maker")),
+        "evidence_quote": evidence_list_to_quote(polst.get("evidence")),
+    }
+
+    tubes = data.get("tubes", {}) or {}
+    v1["tubes"] = {
+        "ng_tube": value_or_unknown(tubes.get("ng_tube")),
+        "og_tube": value_or_unknown(tubes.get("og_tube")),
+        "g_tube": value_or_unknown(tubes.get("g_tube")),
+        "other_devices": value_or_unknown(tubes.get("other_devices")),
+        "evidence_quote": evidence_list_to_quote(tubes.get("evidence")),
+    }
+
+    dialysis = data.get("dialysis", {}) or {}
+    v1["dialysis"] = {
+        "requires_dialysis": value_or_unknown(dialysis.get("requires_dialysis")),
+        "dialysis_type": value_or_unknown(dialysis.get("dialysis_type")),
+        "frequency": value_or_unknown(dialysis.get("frequency")),
+        "access_site": dialysis.get("access_site") or [],
+        "dialysis_location": value_or_unknown(dialysis.get("dialysis_location")),
+        "transport_required": value_or_unknown(dialysis.get("transport_required")),
+        "special_considerations": value_or_unknown(dialysis.get("special_considerations")),
+        "evidence_quote": evidence_list_to_quote(dialysis.get("evidence")),
+    }
+
+    wounds = data.get("wound_management", {}) or {}
+    v1["wound_management"] = {
+        "has_active_wounds": value_or_unknown(wounds.get("has_active_wounds")),
+        "pressure_ulcer": value_or_unknown(wounds.get("pressure_ulcer")),
+        "pressure_ulcer_stage": value_or_unknown(wounds.get("pressure_ulcer_stage")),
+        "pressure_ulcer_stage2_count": wounds.get("pressure_ulcer_stage2_count"),
+        "other_wound_types": wounds.get("other_wound_types") or [],
+        "lal_recommended": value_or_unknown(wounds.get("lal_recommended")),
+        "evidence_quote": evidence_list_to_quote(wounds.get("evidence")),
+    }
+
+    therapy = data.get("therapy_needs", {}) or {}
+    v1["therapy_needs"] = {
+        "pt": value_or_unknown(therapy.get("pt")),
+        "ot": value_or_unknown(therapy.get("ot")),
+        "st": value_or_unknown(therapy.get("st")),
+        "pt_function_level": value_or_unknown(therapy.get("pt_function_level")),
+        "ot_function_level": value_or_unknown(therapy.get("ot_function_level")),
+        "st_function_level": value_or_unknown(therapy.get("st_function_level")),
+        "participation": value_or_unknown(therapy.get("participation")),
+        "reason_for_snf": value_or_unknown(therapy.get("reason_for_snf")),
+        "evidence_quote": evidence_list_to_quote(therapy.get("evidence")),
+    }
+
+    fall = data.get("fall_risk", {}) or {}
+    v1["fall_risk"] = {
+        "status": value_or_unknown(fall.get("status")),
+        "details": value_or_unknown(fall.get("details")),
+        "assist_device": value_or_unknown(fall.get("assist_device")),
+        "recent_falls_last_3_months": value_or_unknown(fall.get("recent_falls_last_3_months")),
+        "injury_from_fall": value_or_unknown(fall.get("injury_from_fall")),
+        "implied_fall_evidence": fall.get("implied_fall_evidence") or [],
+        "evidence_quote": evidence_list_to_quote(fall.get("evidence")),
+    }
+
+    dme = data.get("dme", {}) or {}
+    v1["dme"] = {
+        "current_dme": dme.get("current_dme") or [],
+        "needs_dme_at_snf": dme.get("needs_dme_at_snf") or [],
+        "evidence_quote": evidence_list_to_quote(dme.get("evidence")),
+    }
+
+    labs = data.get("recent_labs_summary", {}) or {}
+    v1["recent_labs_summary"] = {
+        "summary": value_or_unknown(labs.get("summary")),
+        "evidence_quote": evidence_list_to_quote(labs.get("evidence")),
+    }
+
+    surg = data.get("recent_surgical_history", {}) or {}
+    v1["recent_surgical_history"] = {
+        "summary": value_or_unknown(surg.get("summary")),
+        "evidence_quote": evidence_list_to_quote(surg.get("evidence")),
+    }
+
+    meds_block = data.get("medications")
+    if isinstance(meds_block, dict):
+        meds_items = meds_block.get("items") or []
+    else:
+        meds_items = meds_block or []
+    normalized_meds = []
+    for item in meds_items:
+        if not isinstance(item, dict):
+            continue
+        normalized_meds.append({
+            "name": value_or_unknown(item.get("name")),
+            "dose": value_or_unknown(item.get("dose")),
+            "frequency": value_or_unknown(item.get("frequency")),
+            "route": value_or_unknown(item.get("route")),
+            "high_cost_risk": normalize_risk(item.get("high_cost_risk")),
+            "complexity": normalize_risk(item.get("complexity")),
+            "notes": value_or_unknown(item.get("notes"), allow_empty=True),
+            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+        })
+    v1["medications"] = normalized_meds
+
+    hazards = data.get("hazards", {}) or {}
+    hazard_items = []
+    for item in (hazards.get("items") or []):
+        if not isinstance(item, dict):
+            continue
+        hazard_items.append({
+            "hazard": value_or_unknown(item.get("hazard")),
+            "severity": normalize_risk(item.get("severity")),
+            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+        })
+    v1["hazards"] = hazard_items
+
+    return v1
+
 # -------------------------
 # Extraction schema (matches your v1 framework)
 # -------------------------
-ANALYSIS_SCHEMA = {
-    "name": "snf_admissions_review_v1_framework",
+ANALYSIS_SCHEMA_V2 = {
+    "name": "snf_admissions_review_v2_framework",
     "schema": {
         "type": "object",
         "additionalProperties": False,
         "properties": {
+            # -------------------------
+            # Core decision outputs
+            # -------------------------
             "decision": {"type": "string", "enum": ["accept", "decline", "needs_review"]},
             "score_0_100": {"type": "integer", "minimum": 0, "maximum": 100},
             "one_sentence_summary": {"type": "string"},
             "confidence_0_1": {"type": "number", "minimum": 0, "maximum": 1},
 
+            # -------------------------
+            # Data quality / provenance
+            # -------------------------
+            "data_quality": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "overall_confidence_0_1": {"type": "number", "minimum": 0, "maximum": 1},
+                    "conflicts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "field": {"type": "string"},  # e.g., "patient_demographics.gender"
+                                "values_observed": {"type": "array", "items": {"type": "string"}},
+                                "notes": {"type": "string"},
+                                "evidence": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "page": {"type": ["integer", "null"], "minimum": 0},
+                                            "source_field": {"type": "string"},  # e.g., "header", "H&P", "facesheet"
+                                            "quote": {"type": "string"}
+                                        },
+                                        "required": ["page", "source_field", "quote"]
+                                    }
+                                }
+                            },
+                            "required": ["field", "values_observed", "notes", "evidence"]
+                        }
+                    },
+                    "missing_sections": {"type": "array", "items": {"type": "string"}},
+                    "hallucination_risks": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["overall_confidence_0_1", "conflicts", "missing_sections", "hallucination_risks"]
+            },
+
+            # -------------------------
+            # Common evidence object
+            # -------------------------
+            # Use this pattern everywhere: evidence[] with optional page numbers.
+            # "status" removes hallucination pressure.
+            # -------------------------
+
             "patient_demographics": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "name": {"type": "string"},
-                    "gender": {"type": "string"},
-                    "age": {"type": ["integer", "null"]},
-                    "height": {"type": "string"},
-                    "weight": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "name": {"type": ["string", "null"]},
+                    "gender": {"type": ["string", "null"]},
+                    "age": {"type": ["integer", "null"], "minimum": 0, "maximum": 130},
+                    "height": {"type": ["string", "null"]},
+                    "weight": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["name", "gender", "age", "height", "weight", "evidence_quote"]
+                "required": ["status", "name", "gender", "age", "height", "weight", "evidence"]
             },
 
             "address": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"raw": {"type": "string"}, "evidence_quote": {"type": "string"}},
-                "required": ["raw", "evidence_quote"]
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "raw": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "raw", "evidence"]
             },
 
             "payors": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "primary": {"type": "string"},
-                    "primary_source_field": {"type": "string"},
-                    "primary_evidence_quote": {"type": "string"},
-                    "secondary": {"type": "string"},
-                    "secondary_source_field": {"type": "string"},
-                    "secondary_evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "primary": {"type": ["string", "null"]},
+                    "primary_source_field": {"type": ["string", "null"]},
+                    "primary_evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    },
+                    "secondary": {"type": ["string", "null"]},
+                    "secondary_source_field": {"type": ["string", "null"]},
+                    "secondary_evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
                 "required": [
-                    "primary", "primary_source_field", "primary_evidence_quote",
-                    "secondary", "secondary_source_field", "secondary_evidence_quote"
+                    "status",
+                    "primary", "primary_source_field", "primary_evidence",
+                    "secondary", "secondary_source_field", "secondary_evidence"
                 ]
             },
 
             "primary_diagnosis": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"diagnosis": {"type": "string"}, "evidence_quote": {"type": "string"}},
-                "required": ["diagnosis", "evidence_quote"]
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "diagnosis": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "diagnosis", "evidence"]
             },
 
             "secondary_diagnoses": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"items": {"type": "array", "items": {"type": "string"}}, "evidence_quote": {"type": "string"}},
-                "required": ["items", "evidence_quote"]
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "items": {"type": "array", "items": {"type": "string"}},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "items", "evidence"]
             },
 
             "mental_status": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"summary": {"type": "string"}, "evidence_quote": {"type": "string"}},
-                "required": ["summary", "evidence_quote"]
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "summary": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "summary", "evidence"]
             },
 
             "cognition": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "ao_x": {"type": "string"},
-                    "capacity_concerns": {"type": "string"},
-                    "dpoa_present": {"type": "string"},
-                    "decision_maker": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "ao_x": {"type": ["string", "null"]},
+                    "capacity_concerns": {"type": ["string", "null"]},
+                    "dpoa_present": {"type": ["string", "null"]},
+                    "decision_maker": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["ao_x", "capacity_concerns", "dpoa_present", "decision_maker", "evidence_quote"]
+                "required": ["status", "ao_x", "capacity_concerns", "dpoa_present", "decision_maker", "evidence"]
             },
 
             "social_risk": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "homelessness": {"type": "string"},
-                    "hoarding": {"type": "string"},
-                    "aps_open_case": {"type": "string"},
-                    "caregiver_support": {"type": "string"},
-                    "home_safety_concerns": {"type": "string"},
-                    "psychosocial_notes": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "homelessness": {"type": ["string", "null"]},
+                    "hoarding": {"type": ["string", "null"]},
+                    "aps_open_case": {"type": ["string", "null"]},
+                    "caregiver_support": {"type": ["string", "null"]},
+                    "home_safety_concerns": {"type": ["string", "null"]},
+                    "psychosocial_notes": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
                 "required": [
+                    "status",
                     "homelessness", "hoarding", "aps_open_case",
                     "caregiver_support", "home_safety_concerns",
-                    "psychosocial_notes", "evidence_quote"
+                    "psychosocial_notes", "evidence"
                 ]
             },
 
@@ -754,101 +1221,197 @@ ANALYSIS_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "history_of_cancer": {"type": "string"},
-                    "active_chemo": {"type": "string"},
-                    "active_radiation": {"type": "string"},
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "history_of_cancer": {"type": ["string", "null"]},
+                    "active_chemo": {"type": ["string", "null"]},
+                    "active_radiation": {"type": ["string", "null"]},
                     "oncology_meds": {"type": "array", "items": {"type": "string"}},
-                    "evidence_quote": {"type": "string"}
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["history_of_cancer", "active_chemo", "active_radiation", "oncology_meds", "evidence_quote"]
+                "required": ["status", "history_of_cancer", "active_chemo", "active_radiation", "oncology_meds", "evidence"]
             },
 
             "oxygen_dependency": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "uses_oxygen": {"type": "string"},
-                    "liters_per_min": {"type": "string"},
-                    "delivery_method": {"type": "string"},
-                    "cpap_or_bipap": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "uses_oxygen": {"type": ["string", "null"]},
+                    "liters_per_min": {"type": ["string", "null"]},
+                    "delivery_method": {"type": ["string", "null"]},
+                    "cpap_or_bipap": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["uses_oxygen", "liters_per_min", "delivery_method", "cpap_or_bipap", "evidence_quote"]
+                "required": ["status", "uses_oxygen", "liters_per_min", "delivery_method", "cpap_or_bipap", "evidence"]
             },
 
             "allergies": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "allergen": {"type": "string"},
-                        "reaction": {"type": "string"},
-                        "severity": {"type": "string", "enum": ["low", "medium", "high"]},
-                        "evidence_quote": {"type": "string"}
-                    },
-                    "required": ["allergen", "reaction", "severity", "evidence_quote"]
-                }
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "allergen": {"type": "string"},
+                                "reaction": {"type": "string"},
+                                "severity": {"type": "string", "enum": ["low", "medium", "high"]},
+                                "evidence": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "page": {"type": ["integer", "null"], "minimum": 0},
+                                            "source_field": {"type": "string"},
+                                            "quote": {"type": "string"}
+                                        },
+                                        "required": ["page", "source_field", "quote"]
+                                    }
+                                }
+                            },
+                            "required": ["allergen", "reaction", "severity", "evidence"]
+                        }
+                    }
+                },
+                "required": ["status", "items"]
             },
 
             "diet": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "diet_order": {"type": "string"},
-                    "texture_or_consistency": {"type": "string"},
-                    "feeding_assistance": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "diet_order": {"type": ["string", "null"]},
+                    "texture_or_consistency": {"type": ["string", "null"]},
+                    "feeding_assistance": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["diet_order", "texture_or_consistency", "feeding_assistance", "evidence_quote"]
+                "required": ["status", "diet_order", "texture_or_consistency", "feeding_assistance", "evidence"]
             },
 
             "polst_advance_directives": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "code_status": {"type": "string"},
-                    "polst_present": {"type": "string"},
-                    "advance_directive": {"type": "string"},
-                    "healthcare_decision_maker": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "code_status": {"type": ["string", "null"]},
+                    "polst_present": {"type": ["string", "null"]},
+                    "advance_directive": {"type": ["string", "null"]},
+                    "healthcare_decision_maker": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": [
-                    "code_status", "polst_present", "advance_directive",
-                    "healthcare_decision_maker", "evidence_quote"
-                ]
+                "required": ["status", "code_status", "polst_present", "advance_directive", "healthcare_decision_maker", "evidence"]
             },
 
             "tubes": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "ng_tube": {"type": "string"},
-                    "og_tube": {"type": "string"},
-                    "g_tube": {"type": "string"},
-                    "other_devices": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "ng_tube": {"type": ["string", "null"]},
+                    "og_tube": {"type": ["string", "null"]},
+                    "g_tube": {"type": ["string", "null"]},
+                    "other_devices": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["ng_tube", "og_tube", "g_tube", "other_devices", "evidence_quote"]
+                "required": ["status", "ng_tube", "og_tube", "g_tube", "other_devices", "evidence"]
             },
 
             "dialysis": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "requires_dialysis": {"type": "string"},
-                    "dialysis_type": {"type": "string"},
-                    "frequency": {"type": "string"},
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "requires_dialysis": {"type": ["string", "null"]},
+                    "dialysis_type": {"type": ["string", "null"]},
+                    "frequency": {"type": ["string", "null"]},
                     "access_site": {"type": "array", "items": {"type": "string"}},
-                    "dialysis_location": {"type": "string"},
-                    "transport_required": {"type": "string"},
-                    "special_considerations": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "dialysis_location": {"type": ["string", "null"]},
+                    "transport_required": {"type": ["string", "null"]},
+                    "special_considerations": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
                 "required": [
+                    "status",
                     "requires_dialysis", "dialysis_type", "frequency",
                     "access_site", "dialysis_location", "transport_required",
-                    "special_considerations", "evidence_quote"
+                    "special_considerations", "evidence"
                 ]
             },
 
@@ -856,18 +1419,32 @@ ANALYSIS_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "has_active_wounds": {"type": "string"},
-                    "pressure_ulcer": {"type": "string"},
-                    "pressure_ulcer_stage": {"type": "string", "enum": ["1", "2", "3", "4", "unknown", "n/a"]},
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "has_active_wounds": {"type": ["string", "null"]},
+                    "pressure_ulcer": {"type": ["string", "null"]},
+                    "pressure_ulcer_stage": {"type": ["string", "null"], "enum": ["1", "2", "3", "4", "unknown", "n/a", None]},
                     "pressure_ulcer_stage2_count": {"type": ["integer", "null"], "minimum": 0},
                     "other_wound_types": {"type": "array", "items": {"type": "string"}},
                     "lal_recommended": {"type": "string", "enum": ["yes", "no", "unknown"]},
-                    "evidence_quote": {"type": "string"}
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
                 "required": [
+                    "status",
                     "has_active_wounds", "pressure_ulcer", "pressure_ulcer_stage",
                     "pressure_ulcer_stage2_count", "other_wound_types",
-                    "lal_recommended", "evidence_quote"
+                    "lal_recommended", "evidence"
                 ]
             },
 
@@ -875,20 +1452,34 @@ ANALYSIS_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "pt": {"type": "string"},
-                    "ot": {"type": "string"},
-                    "st": {"type": "string"},
-                    "pt_function_level": {"type": "string"},
-                    "ot_function_level": {"type": "string"},
-                    "st_function_level": {"type": "string"},
-                    "participation": {"type": "string"},
-                    "reason_for_snf": {"type": "string"},
-                    "evidence_quote": {"type": "string"}
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "pt": {"type": ["string", "null"]},
+                    "ot": {"type": ["string", "null"]},
+                    "st": {"type": ["string", "null"]},
+                    "pt_function_level": {"type": ["string", "null"]},
+                    "ot_function_level": {"type": ["string", "null"]},
+                    "st_function_level": {"type": ["string", "null"]},
+                    "participation": {"type": ["string", "null"]},
+                    "reason_for_snf": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
                 "required": [
+                    "status",
                     "pt", "ot", "st",
                     "pt_function_level", "ot_function_level", "st_function_level",
-                    "participation", "reason_for_snf", "evidence_quote"
+                    "participation", "reason_for_snf", "evidence"
                 ]
             },
 
@@ -896,18 +1487,32 @@ ANALYSIS_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "status": {"type": "string"},
-                    "details": {"type": "string"},
-                    "assist_device": {"type": "string"},
-                    "recent_falls_last_3_months": {"type": "string"},
-                    "injury_from_fall": {"type": "string"},
+                    "status_block": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "status": {"type": ["string", "null"]},
+                    "details": {"type": ["string", "null"]},
+                    "assist_device": {"type": ["string", "null"]},
+                    "recent_falls_last_3_months": {"type": ["string", "null"]},
+                    "injury_from_fall": {"type": ["string", "null"]},
                     "implied_fall_evidence": {"type": "array", "items": {"type": "string"}},
-                    "evidence_quote": {"type": "string"}
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
                 "required": [
+                    "status_block",
                     "status", "details", "assist_device",
                     "recent_falls_last_3_months", "injury_from_fall",
-                    "implied_fall_evidence", "evidence_quote"
+                    "implied_fall_evidence", "evidence"
                 ]
             },
 
@@ -915,59 +1520,152 @@ ANALYSIS_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
                     "current_dme": {"type": "array", "items": {"type": "string"}},
                     "needs_dme_at_snf": {"type": "array", "items": {"type": "string"}},
-                    "evidence_quote": {"type": "string"}
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
                 },
-                "required": ["current_dme", "needs_dme_at_snf", "evidence_quote"]
+                "required": ["status", "current_dme", "needs_dme_at_snf", "evidence"]
             },
 
             "recent_labs_summary": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"summary": {"type": "string"}, "evidence_quote": {"type": "string"}},
-                "required": ["summary", "evidence_quote"]
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "summary": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "summary", "evidence"]
             },
 
             "recent_surgical_history": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"summary": {"type": "string"}, "evidence_quote": {"type": "string"}},
-                "required": ["summary", "evidence_quote"]
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "summary": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "summary", "evidence"]
             },
 
+            # -------------------------
+            # Medications: add context + evidence[]
+            # -------------------------
             "med_cost_status": {"type": "string", "enum": ["unknown", "provided"]},
+
             "medications": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "name": {"type": "string"},
-                        "dose": {"type": "string"},
-                        "frequency": {"type": "string"},
-                        "route": {"type": "string"},
-                        "high_cost_risk": {"type": "string", "enum": ["low", "medium", "high"]},
-                        "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
-                        "notes": {"type": "string"},
-                        "evidence_quote": {"type": "string"}
-                    },
-                    "required": ["name", "dose", "frequency", "route", "high_cost_risk", "complexity", "notes", "evidence_quote"]
-                }
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "context": {"type": "string", "enum": ["home", "inpatient", "discharge", "unknown"]},
+                                "name": {"type": "string"},
+                                "dose": {"type": "string"},
+                                "frequency": {"type": "string"},
+                                "route": {"type": "string"},
+                                "high_cost_risk": {"type": "string", "enum": ["low", "medium", "high"]},
+                                "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
+                                "notes": {"type": "string"},
+                                "evidence": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "page": {"type": ["integer", "null"], "minimum": 0},
+                                            "source_field": {"type": "string"},  # e.g., "MAR", "Home meds", "Discharge meds"
+                                            "quote": {"type": "string"}
+                                        },
+                                        "required": ["page", "source_field", "quote"]
+                                    }
+                                }
+                            },
+                            "required": ["context", "name", "dose", "frequency", "route", "high_cost_risk", "complexity", "notes", "evidence"]
+                        }
+                    }
+                },
+                "required": ["status", "items"]
             },
 
+            # -------------------------
+            # Hazards / risks
+            # -------------------------
             "hazards": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "hazard": {"type": "string"},
-                        "severity": {"type": "string", "enum": ["low", "medium", "high"]},
-                        "evidence_quote": {"type": "string"}
-                    },
-                    "required": ["hazard", "severity", "evidence_quote"]
-                }
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "hazard": {"type": "string"},
+                                "severity": {"type": "string", "enum": ["low", "medium", "high"]},
+                                "evidence": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "page": {"type": ["integer", "null"], "minimum": 0},
+                                            "source_field": {"type": "string"},
+                                            "quote": {"type": "string"}
+                                        },
+                                        "required": ["page", "source_field", "quote"]
+                                    }
+                                }
+                            },
+                            "required": ["hazard", "severity", "evidence"]
+                        }
+                    }
+                },
+                "required": ["status", "items"]
             },
 
             "risks_red_flags": {
@@ -983,16 +1681,23 @@ ANALYSIS_SCHEMA = {
                 }
             },
 
+            # -------------------------
+            # Output helpers
+            # -------------------------
             "missing_info_questions": {"type": "array", "items": {"type": "string"}},
             "recommended_next_steps": {"type": "array", "items": {"type": "string"}},
             "low_confidence_or_possible_missed_items": {"type": "array", "items": {"type": "string"}}
         },
+
+        # Keep strict required-ness at top-level so downstream code stays stable,
+        # but sections now have status + nullable fields to reduce hallucinations.
         "required": [
             "decision", "score_0_100", "one_sentence_summary", "confidence_0_1",
+            "data_quality",
             "patient_demographics", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
             "mental_status", "cognition", "social_risk", "oncology", "oxygen_dependency",
-            "allergies", "diet", "polst_advance_directives", "tubes", "dialysis", "wound_management", "therapy_needs", "fall_risk",
-            "dme", "recent_labs_summary", "recent_surgical_history",
+            "allergies", "diet", "polst_advance_directives", "tubes", "dialysis", "wound_management",
+            "therapy_needs", "fall_risk", "dme", "recent_labs_summary", "recent_surgical_history",
             "med_cost_status", "medications",
             "hazards", "risks_red_flags",
             "missing_info_questions", "recommended_next_steps",
@@ -1000,6 +1705,8 @@ ANALYSIS_SCHEMA = {
         ]
     }
 }
+
+ANALYSIS_SCHEMA = ANALYSIS_SCHEMA_V2
 
 # -------------------------
 # Med-cost estimator schema (ChatGPT approach)
@@ -1037,37 +1744,76 @@ MED_COST_SCHEMA = {
     }
 }
 
-MEDS_ONLY_SCHEMA = {
-    "name": "medication_extractor_v1",
-    "schema": {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "medications": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "name": {"type": "string"},
-                        "dose": {"type": "string"},
-                        "frequency": {"type": "string"},
-                        "route": {"type": "string"},
-                        "high_cost_risk": {"type": "string", "enum": ["low", "medium", "high"]},
-                        "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
-                        "notes": {"type": "string"},
-                        "evidence_quote": {"type": "string"}
-                    },
-                    "required": [
-                        "name", "dose", "frequency", "route",
-                        "high_cost_risk", "complexity", "notes", "evidence_quote"
-                    ]
-                }
+MEDS_ONLY_SCHEMA_V2 = {
+  "name": "medication_extractor_v2",
+  "schema": {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+      "medications": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": False,
+          "properties": {
+            "context": {"type": "string", "enum": ["home", "inpatient", "discharge", "unknown"]},
+            "name_raw": {"type": "string"},
+            "dose": {"type": ["string", "null"]},
+            "frequency": {"type": ["string", "null"]},
+            "route": {"type": ["string", "null"]},
+            "prn": {"type": ["boolean", "null"]},
+            "indication": {"type": ["string", "null"]},
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                  "page": {"type": ["integer", "null"], "minimum": 0},
+                  "source_field": {"type": "string"},  # MAR / Home meds / etc
+                  "quote": {"type": "string"}
+                },
+                "required": ["page", "source_field", "quote"]
+              }
             }
-        },
-        "required": ["medications"]
-    }
+          },
+          "required": ["context", "name_raw", "dose", "frequency", "route", "prn", "indication", "evidence"]
+        }
+      }
+    },
+    "required": ["medications"]
+  }
 }
+
+MEDS_ONLY_SCHEMA = MEDS_ONLY_SCHEMA_V2
+
+MED_CLASSIFY_SCHEMA_V1 = {
+  "name": "medication_classification_v1",
+  "schema": {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+      "results": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": False,
+          "properties": {
+            "name_raw": {"type": "string"},
+            "normalized_name": {"type": "string"},
+            "high_cost_risk": {"type": "string", "enum": ["low", "medium", "high"]},
+            "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
+            "rationale": {"type": "string"},
+            "needs_manual_review": {"type": "boolean"}
+          },
+          "required": ["name_raw", "normalized_name", "high_cost_risk", "complexity", "rationale", "needs_manual_review"]
+        }
+      }
+    },
+    "required": ["results"]
+  }
+}
+
 
 def get_pdf_page_count(pdf_bytes: bytes) -> int | None:
     try:
@@ -1102,9 +1848,10 @@ def extract_meds_for_range(file_id: str, start: int, end: int, retries: int = 2)
         "You are extracting medications from a referral PDF.\n"
         "Return ALL meds found in the specified pages only.\n"
         "Include inpatient, home, discharge, infusion, and specialty meds.\n"
-        "If any field is missing, use 'unknown' rather than omitting.\n"
-        "If cost risk or complexity is unclear, set to 'low'.\n"
-        "Always include an evidence_quote with a short quote and page number if visible.\n"
+        "Set context to home/inpatient/discharge/unknown.\n"
+        "If any field is missing, use null rather than omitting.\n"
+        "Always include evidence items with page/source_field/quote when visible.\n"
+        "If prn or indication is unclear, set to null.\n"
         "Return JSON only matching the schema."
     )
     user_text = f"Extract medications from pages {start}-{end} only."
@@ -1135,7 +1882,7 @@ def extract_meds_for_range(file_id: str, start: int, end: int, retries: int = 2)
                 temperature=0.1
             )
             chunk = safe_json_load(resp.output_text)
-            return chunk.get("medications", []) or []
+            return coerce_meds_only_items(chunk.get("medications", []))
         except Exception as e:
             attempt += 1
             app.logger.warning("Meds extraction failed for pages %s-%s (attempt %s): %s", start, end, attempt, e)
@@ -1698,6 +2445,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
             "The PDF may be long; you MUST scan the entire document.\n"
             "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
+            "STATUS FIELDS:\n"
+            "- For each section with a status field, set status to present/unclear/not_mentioned.\n\n"
             "DEMOGRAPHICS:\n"
             "- Capture gender/sex if stated.\n\n"
             "PRIMARY DIAGNOSIS:\n"
@@ -1726,7 +2475,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "ONCOLOGY:\n"
             "- Capture active chemotherapy or radiation explicitly.\n\n"
             "EVIDENCE:\n"
-            "- For every evidence_quote, include a short quote and page number if visible.\n\n"
+            "- For every evidence array, include page/source_field/quote when visible.\n\n"
             "Return ONLY valid JSON matching the schema."
         )
 
@@ -1760,6 +2509,8 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
         data = safe_json_load(resp.output_text)
         if not data:
             raise RuntimeError("Model returned non-JSON output")
+
+        data = coerce_analysis_payload(data)
 
         if page_count:
             update_job(job_id, progress=30, message="Deep scan for medications")
@@ -1905,17 +2656,19 @@ def analyze():
         "You are an admissions clinical reviewer for SNF placement. Decision support only.\n"
         "The PDF may be long; you MUST scan the entire document.\n"
         "Populate every field; if missing use 'unknown' (or null for age if truly absent).\n\n"
+        "STATUS FIELDS:\n"
+        "- For each section with a status field, set status to present/unclear/not_mentioned.\n\n"
         "DEMOGRAPHICS:\n"
         "- Capture gender/sex if stated.\n\n"
         "PRIMARY DIAGNOSIS:\n"
-            "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
-            "- Do NOT use PMH as the primary diagnosis.\n\n"
-            "WOUNDS:\n"
-            "- Identify active wounds (skin tears, pressure/decubitus ulcers, MASD, surgical wounds).\n"
-            "- If pressure ulcer present, capture stage (1-4). If multiple stage 2 ulcers, set pressure_ulcer_stage2_count >= 2.\n"
-            "- List other wound types in other_wound_types.\n"
-            "- Set lal_recommended to 'unknown' if not clear; deterministic rules will override.\n\n"
-            "PAYERS (EXACT):\n"
+        "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
+        "- Do NOT use PMH as the primary diagnosis.\n\n"
+        "WOUNDS:\n"
+        "- Identify active wounds (skin tears, pressure/decubitus ulcers, MASD, surgical wounds).\n"
+        "- If pressure ulcer present, capture stage (1-4). If multiple stage 2 ulcers, set pressure_ulcer_stage2_count >= 2.\n"
+        "- List other wound types in other_wound_types.\n"
+        "- Set lal_recommended to 'unknown' if not clear; deterministic rules will override.\n\n"
+        "PAYERS (EXACT):\n"
         "- Copy payer names EXACTLY as written under coverage fields.\n"
         "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
         "MEDICATIONS (DO NOT MISS):\n"
@@ -1941,7 +2694,7 @@ def analyze():
         "SURGICAL HISTORY:\n"
         "- Summarize surgeries from the past 12 months only.\n\n"
         "EVIDENCE:\n"
-        "- For every evidence_quote, include a short quote and page number if visible.\n\n"
+        "- For every evidence array, include page/source_field/quote when visible.\n\n"
         "Return ONLY valid JSON matching the schema."
     )
 
@@ -1976,6 +2729,7 @@ def analyze():
     data = safe_json_load(output_text)
     if not data:
         return jsonify({"error": "Model returned non-JSON output", "raw": output_text}), 500
+    data = coerce_analysis_payload(data)
 
     # Second pass: page-chunked meds extraction to improve recall on long PDFs
     if page_count:

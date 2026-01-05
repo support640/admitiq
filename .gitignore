@@ -5,3 +5,6 @@ __pycache__/
 out_packets/
 out_referrals/
 .DS_Store
+.python-version
+LOCAL_SETUP.md
+requirements-local.txt
