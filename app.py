@@ -81,6 +81,7 @@ if GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET:
 
 SECTION_LAYOUT = [
     "patient_demographics",
+    "medicare_qualifying_stay",
     "address",
     "payors",
     "primary_diagnosis",
@@ -720,6 +721,14 @@ def coerce_analysis_payload(data: dict) -> dict:
         "evidence_quote": evidence_list_to_quote(pdx.get("evidence")),
     }
 
+    qs = data.get("medicare_qualifying_stay", {}) or {}
+    v1["medicare_qualifying_stay"] = {
+        "qualifying_stay": value_or_unknown(qs.get("qualifying_stay")),
+        "inpatient_midnights": qs.get("inpatient_midnights"),
+        "notes": value_or_unknown(qs.get("notes"), allow_empty=True),
+        "evidence_quote": evidence_list_to_quote(qs.get("evidence")),
+    }
+
     addr = data.get("address", {}) or {}
     v1["address"] = {
         "raw": value_or_unknown(addr.get("raw")),
@@ -1021,6 +1030,31 @@ ANALYSIS_SCHEMA_V2 = {
                     }
                 },
                 "required": ["status", "name", "gender", "age", "height", "weight", "evidence"]
+            },
+
+            "medicare_qualifying_stay": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "qualifying_stay": {"type": ["string", "null"], "enum": ["yes", "no", "unknown", None]},
+                    "inpatient_midnights": {"type": ["integer", "null"], "minimum": 0, "maximum": 60},
+                    "notes": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "qualifying_stay", "inpatient_midnights", "notes", "evidence"]
             },
 
             "address": {
@@ -1694,7 +1728,7 @@ ANALYSIS_SCHEMA_V2 = {
         "required": [
             "decision", "score_0_100", "one_sentence_summary", "confidence_0_1",
             "data_quality",
-            "patient_demographics", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
+            "patient_demographics", "medicare_qualifying_stay", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
             "mental_status", "cognition", "social_risk", "oncology", "oxygen_dependency",
             "allergies", "diet", "polst_advance_directives", "tubes", "dialysis", "wound_management",
             "therapy_needs", "fall_risk", "dme", "recent_labs_summary", "recent_surgical_history",
@@ -2151,6 +2185,21 @@ def derive_risks_and_decision(data: dict) -> dict:
     primary = norm_str((data.get("payors", {}) or {}).get("primary", ""))
     secondary = norm_str((data.get("payors", {}) or {}).get("secondary", ""))
     has_medicaid = ("medicaid" in primary) or ("medicaid" in secondary)
+    has_medicare = ("medicare" in primary) or ("medicare" in secondary)
+
+    qual = data.get("medicare_qualifying_stay", {}) or {}
+    qual_status = norm_str(qual.get("qualifying_stay", ""))
+    qual_midnights = qual.get("inpatient_midnights")
+    if qual_midnights is not None and qual_midnights != "":
+        try:
+            qual_midnights = int(qual_midnights)
+        except (TypeError, ValueError):
+            qual_midnights = None
+    if qual_midnights is not None:
+        if qual_midnights >= 3:
+            qual_status = "yes"
+        elif qual_midnights >= 0:
+            qual_status = "no"
 
     social = data.get("social_risk", {}) or {}
     homelessness = norm_str(social.get("homelessness", ""))
@@ -2175,6 +2224,12 @@ def derive_risks_and_decision(data: dict) -> dict:
     if not is_unknown(home_safety) and home_safety not in ("no",):
         discharge_barriers = True
         red_flags.append("Home safety concerns noted (discharge barrier).")
+
+    if has_medicare:
+        if qual_status in ("no",):
+            red_flags.append("Medicare qualifying stay not met (needs 3-midnight inpatient stay).")
+        elif qual_status in ("unknown", ""):
+            red_flags.append("Medicare qualifying stay unclear; coverage may be denied.")
 
     # Wounds / LAL needs
     wound = data.get("wound_management", {}) or {}
@@ -2285,6 +2340,11 @@ def derive_risks_and_decision(data: dict) -> dict:
         financial_risk = "high"
     elif any_high_complex:
         financial_risk = "medium"
+    if has_medicare:
+        if qual_status == "no":
+            financial_risk = "high"
+        elif qual_status in ("unknown", "") and financial_risk == "low":
+            financial_risk = "medium"
 
     long_term_stay_risk = "low"
     if has_medicaid and discharge_barriers:
@@ -2300,6 +2360,7 @@ def derive_risks_and_decision(data: dict) -> dict:
             any_high_cost,
             discharge_barriers,
             has_medicaid,
+            (has_medicare and qual_status in ("no", "unknown", "")),
             active_chemo not in ("no", "none", "unknown", ""),
             active_rad not in ("no", "none", "unknown", ""),
             fall_status in ("high", "moderate", "medium"),
@@ -2322,6 +2383,10 @@ def derive_risks_and_decision(data: dict) -> dict:
         score -= 15
     if has_medicaid:
         score -= 10
+    if has_medicare and qual_status == "no":
+        score -= 22
+    elif has_medicare and qual_status in ("unknown", ""):
+        score -= 10
     if not is_unknown(active_chemo) and active_chemo not in ("no",):
         score -= 20
     if not is_unknown(active_rad) and active_rad not in ("no",):
@@ -2337,6 +2402,10 @@ def derive_risks_and_decision(data: dict) -> dict:
         reasons.append(f"At least one medication estimated > ${high_cost_threshold():,.0f}/month; must verify contract/coverage.")
     if has_medicaid:
         reasons.append("Medicaid present; higher long-term stay probability.")
+    if has_medicare and qual_status == "no":
+        reasons.append("Medicare qualifying stay not met (3-midnight inpatient stay).")
+    elif has_medicare and qual_status in ("unknown", ""):
+        reasons.append("Medicare qualifying stay unclear; verify inpatient 3-midnight stay/coverage.")
     if discharge_barriers:
         reasons.append("Psychosocial/discharge barriers noted (may prolong LOS).")
     if fall_status in ("high", "moderate", "medium"):
@@ -2449,6 +2518,10 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "- For each section with a status field, set status to present/unclear/not_mentioned.\n\n"
             "DEMOGRAPHICS:\n"
             "- Capture gender/sex if stated.\n\n"
+            "MEDICARE QUALIFYING STAY:\n"
+            "- Determine if there is a 3-midnight inpatient hospital stay (observation days do NOT count).\n"
+            "- Set qualifying_stay to yes/no/unknown and capture inpatient_midnights if stated.\n"
+            "- Include evidence quotes or dates supporting the determination.\n\n"
             "PRIMARY DIAGNOSIS:\n"
             "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
             "- Do NOT use PMH as the primary diagnosis.\n\n"
@@ -2660,6 +2733,10 @@ def analyze():
         "- For each section with a status field, set status to present/unclear/not_mentioned.\n\n"
         "DEMOGRAPHICS:\n"
         "- Capture gender/sex if stated.\n\n"
+        "MEDICARE QUALIFYING STAY:\n"
+        "- Determine if there is a 3-midnight inpatient hospital stay (observation days do NOT count).\n"
+        "- Set qualifying_stay to yes/no/unknown and capture inpatient_midnights if stated.\n"
+        "- Include evidence quotes or dates supporting the determination.\n\n"
         "PRIMARY DIAGNOSIS:\n"
         "- primary_diagnosis.diagnosis MUST be the reason for CURRENT hospitalization/admission.\n"
         "- Do NOT use PMH as the primary diagnosis.\n\n"

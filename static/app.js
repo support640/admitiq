@@ -199,6 +199,7 @@ function renderHighCostMeds(data) {
 
 function renderResult(data) {
   const demo = data.patient_demographics || {};
+  const qualifyingStay = data.medicare_qualifying_stay || {};
   const addr = data.address || {};
   const pay = data.payors || {};
   const pdx = data.primary_diagnosis || {};
@@ -307,12 +308,20 @@ function renderResult(data) {
   const gender = demo.gender || "";
   const genderSuffix = gender && !isUnknown(gender) ? ` (${gender})` : "";
   const nameLine = `${demo.name || "unknown"}${genderSuffix}`;
+  const midnights = qualifyingStay.inpatient_midnights;
+  let qualifyingLine = qualifyingStay.qualifying_stay || "unknown";
+  if (midnights !== null && midnights !== undefined && midnights !== "") {
+    qualifyingLine = `${qualifyingLine} (${midnights} inpatient midnights)`;
+  }
 
   const snapshot = `
     <div class="card shadow-sm border-0 mb-3">
       <div class="card-body p-4">
         <div class="h6 mb-3">Snapshot</div>
         ${kvRow("Name", nameLine)}
+        ${kvRow("Medicare qualifying stay", qualifyingLine)}
+        ${qualifyingStay.notes ? `<div class="text-muted small">${esc(qualifyingStay.notes)}</div>` : ""}
+        ${evidenceBox(qualifyingStay.evidence_quote)}
         ${kvRow("Age", (demo.age ?? "unknown"))}
         ${kvRow("Height", demo.height || "unknown")}
         ${kvRow("Weight", demo.weight || "unknown")}
