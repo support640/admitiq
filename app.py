@@ -4,6 +4,8 @@ import json
 import logging
 from typing import Any
 from io import BytesIO
+from email.message import EmailMessage
+import smtplib
 from uuid import uuid4
 import threading
 from functools import wraps
@@ -61,6 +63,8 @@ REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
 GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
 ADMIN_ORG_NAME = os.getenv("ADMIN_ORG_NAME", "admin")
+SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "support@admitiq.io").strip()
+CONTACT_FROM_EMAIL = os.getenv("CONTACT_FROM_EMAIL", SUPPORT_EMAIL).strip()
 
 OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -144,6 +148,37 @@ def high_cost_threshold() -> float:
     )
 
 FACILITY_CONFIG = load_facility_config()
+
+def send_email(to_addr: str, subject: str, body: str, reply_to: str | None = None) -> bool:
+    host = os.getenv("SMTP_HOST", "").strip()
+    port = int(os.getenv("SMTP_PORT", "587"))
+    user = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    use_tls = os.getenv("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes", "y")
+
+    if not host or not CONTACT_FROM_EMAIL:
+        app.logger.warning("SMTP not configured; contact email not sent.")
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = CONTACT_FROM_EMAIL
+    msg["To"] = to_addr
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    msg.set_content(body)
+
+    try:
+        with smtplib.SMTP(host, port, timeout=12) as smtp:
+            if use_tls:
+                smtp.starttls()
+            if user and password:
+                smtp.login(user, password)
+            smtp.send_message(msg)
+        return True
+    except Exception:
+        app.logger.exception("Contact email send failed.")
+        return False
 
 GEOCODE_CACHE_DB = os.getenv("GEOCODE_CACHE_DB", "geocode_cache.sqlite")
 REPORTS_DB = os.getenv("REPORTS_DB", "reports.sqlite")
@@ -2675,6 +2710,60 @@ def index():
         high_cost_threshold=high_cost_threshold(),
     )
 
+@app.route("/contact", methods=["GET", "POST"])
+def contact():
+    error = None
+    success = False
+    form = {"name": "", "email": "", "phone": "", "message": ""}
+
+    if request.method == "POST":
+        form["name"] = (request.form.get("name") or "").strip()
+        form["email"] = (request.form.get("email") or "").strip()
+        form["phone"] = (request.form.get("phone") or "").strip()
+        form["message"] = (request.form.get("message") or "").strip()
+
+        if not form["name"] or not form["email"] or not form["message"]:
+            error = "Name, email, and message are required."
+        elif "@" not in form["email"]:
+            error = "Please enter a valid email address."
+        else:
+            support_subject = f"AdmitIQ contact form: {form['name']}"
+            support_body = (
+                "New contact form submission:\n\n"
+                f"Name: {form['name']}\n"
+                f"Email: {form['email']}\n"
+                f"Phone: {form['phone'] or 'n/a'}\n"
+                f"IP: {request.remote_addr or 'unknown'}\n\n"
+                "Message:\n"
+                f"{form['message']}\n"
+            )
+            confirm_subject = "We received your AdmitIQ message"
+            confirm_body = (
+                f"Hi {form['name']},\n\n"
+                "Thanks for reaching out to AdmitIQ. We received your message and "
+                "will get back to you soon.\n\n"
+                "Your message:\n"
+                f"{form['message']}\n\n"
+                "— AdmitIQ Support"
+            )
+
+            sent_support = send_email(SUPPORT_EMAIL, support_subject, support_body, reply_to=form["email"])
+            sent_confirm = send_email(form["email"], confirm_subject, confirm_body)
+            if sent_support and sent_confirm:
+                success = True
+                form = {"name": "", "email": "", "phone": "", "message": ""}
+            else:
+                error = "We could not send your message right now. Please try again later."
+
+    return render_template(
+        "contact.html",
+        user=session.get("user"),
+        error=error,
+        success=success,
+        form=form,
+        support_email=SUPPORT_EMAIL,
+    )
+
 @app.get("/diagnostics/openai")
 @login_required
 @role_required("admin")
@@ -3386,5 +3475,3 @@ def report_view(report_id: int):
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
-
-#test
