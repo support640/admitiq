@@ -476,6 +476,39 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   font-size: 0.9rem;
 }
 
+.integrations-slider {
+  overflow: hidden;
+  position: relative;
+}
+
+.integration-track {
+  display: flex;
+  gap: 16px;
+  transition: transform 600ms ease;
+  will-change: transform;
+}
+
+.integration-card {
+  flex: 0 0 calc((100% - 32px) / 3);
+  border-radius: 16px;
+  padding: 16px;
+  background: #ffffff;
+  box-shadow: 0 12px 25px rgba(15, 23, 42, 0.08);
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .integration-card {
+    flex-basis: 50%;
+  }
+}
+
+@media (max-width: 640px) {
+  .integration-card {
+    flex-basis: 100%;
+  }
+}
+
 .testimonial {
   padding: 20px 0 48px;
 }

@@ -5,6 +5,49 @@ const errorBox = document.getElementById("errorBox");
 const progressBar = document.getElementById("progressBar");
 const progressText = document.getElementById("progressText");
 let eventSource = null;
+let integrationsTimer = null;
+
+function initIntegrationsSlider() {
+  const slider = document.querySelector(".integrations-slider");
+  if (!slider) return;
+  const track = slider.querySelector(".integration-track");
+  if (!track) return;
+  const cards = Array.from(track.children);
+  if (cards.length <= 3) return;
+
+  const originalCount = cards.length;
+  cards.slice(0, 3).forEach(card => track.appendChild(card.cloneNode(true)));
+
+  let index = 0;
+  const visible = Math.max(1, parseInt(slider.dataset.slideCount || "3", 10));
+  const cardWidth = () => {
+    const first = track.querySelector(".integration-card");
+    if (!first) return 0;
+    const styles = window.getComputedStyle(track);
+    const gap = parseFloat(styles.columnGap || styles.gap || "0");
+    return first.getBoundingClientRect().width + gap;
+  };
+
+  const advance = () => {
+    index += 1;
+    track.style.transform = `translateX(-${index * cardWidth()}px)`;
+    if (index >= originalCount) {
+      setTimeout(() => {
+        track.style.transition = "none";
+        index = 0;
+        track.style.transform = "translateX(0)";
+        void track.offsetHeight;
+        track.style.transition = "";
+      }, 650);
+    }
+  };
+
+  if (integrationsTimer) clearInterval(integrationsTimer);
+  integrationsTimer = setInterval(advance, 3200);
+  window.addEventListener("resize", () => {
+    track.style.transform = `translateX(-${index * cardWidth()}px)`;
+  });
+}
 
 function setProgress(value) {
   if (!progressBar) return;
@@ -573,6 +616,10 @@ if (form) {
     });
   });
 }
+
+document.addEventListener("DOMContentLoaded", () => {
+  initIntegrationsSlider();
+});
 
 const reportDataEl = document.getElementById("reportDataUrl");
 if (reportDataEl && result) {
