@@ -32,7 +32,14 @@
   <main class="container app-shell">
     <div class="card shadow-sm border-0">
       <div class="card-body p-4">
-        <div class="h6 mb-3">Previous reports</div>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <div class="h6 mb-0">Previous reports</div>
+          {% if role == "admin" or is_global_admin %}
+          <form method="post" action="/reports/delete_all" onsubmit="return confirm('Delete ALL reports for this organization? This cannot be undone.');">
+            <button class="btn btn-outline-danger btn-sm" type="submit">Delete all</button>
+          </form>
+          {% endif %}
+        </div>
         {% if rows %}
           <div class="table-responsive">
             <table class="table align-middle">

@@ -3469,6 +3469,24 @@ def report_delete(report_id: int):
     log_audit(current_user_email(), "report_delete", report_id=report_id, org_id=org_id)
     return redirect(url_for("reports_index"))
 
+@app.post("/reports/delete_all")
+@login_required
+@reauth_required
+def reports_delete_all():
+    if current_user_role() != "admin" and not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        session_db.execute(
+            text("DELETE FROM reports WHERE org_id = :org_id"),
+            {"org_id": org_id}
+        )
+        session_db.commit()
+    log_audit(current_user_email(), "reports_delete_all", org_id=org_id)
+    return redirect(url_for("reports_index"))
+
 @app.get("/reports/<int:report_id>")
 @login_required
 @role_required("admin", "reviewer", "viewer")
