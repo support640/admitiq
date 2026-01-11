@@ -252,7 +252,7 @@ function renderIvMeds(items) {
           : m.duration_days;
         const freqText = freq.toString().trim();
         const freqFormatted = freqText ? (freqText[0].toLowerCase() === "q" ? freqText : `Q${freqText}`) : "unknown";
-        const line = `${name} ${freqFormatted} for ${days} Days`;
+        const line = `${name} ${freqFormatted} for ${days} days`;
         return `<li>${esc(line)}${evidenceBox(m.evidence_quote)}</li>`;
       }).join("")}
     </ul>
