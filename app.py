@@ -120,6 +120,19 @@ IMPLIED_FALL_KEYWORDS = [
     "found on floor", "loss of balance", "lob", "unwitnessed fall", "near fall",
     "syncope", "dizzy", "dizziness", "orthostatic", "unsteady", "stumbled"
 ]
+INACTIVE_MED_TERMS = [
+    "discontinued",
+    "discontinue",
+    "completed",
+    "stopped",
+    "held",
+]
+INACTIVE_MED_PHRASES = [
+    "no longer taking",
+    "no longer on",
+    "not taking",
+    "not on",
+]
 FACILITY_CONFIG_PATH = os.getenv("FACILITY_CONFIG_PATH", "facility_config.json")
 
 def load_facility_config() -> dict:
@@ -739,6 +752,59 @@ def coerce_meds_only_items(items: Any) -> list[dict[str, Any]]:
             "evidence_quote": evidence_list_to_quote(item.get("evidence")),
         })
     return normalized
+
+def is_inactive_med_text(text: str) -> bool:
+    if not text:
+        return False
+    normalized = norm_str(text)
+    for phrase in INACTIVE_MED_PHRASES:
+        if phrase in normalized:
+            return True
+    for term in INACTIVE_MED_TERMS:
+        if re.search(rf"\\b{re.escape(term)}\\b", normalized):
+            return True
+    return False
+
+def filter_inactive_medications(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    filtered = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        text = " ".join([
+            item.get("name", ""),
+            item.get("dose", ""),
+            item.get("frequency", ""),
+            item.get("route", ""),
+            item.get("notes", ""),
+            item.get("evidence_quote", ""),
+        ])
+        if is_inactive_med_text(text):
+            continue
+        filtered.append(item)
+    return filtered
+
+def filter_inactive_iv_medications(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    filtered = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        text = " ".join([
+            item.get("name", ""),
+            item.get("frequency", ""),
+            item.get("evidence_quote", ""),
+        ])
+        if is_inactive_med_text(text):
+            continue
+        filtered.append(item)
+    return filtered
+
+def remove_inactive_medications(data: dict) -> None:
+    meds = data.get("medications")
+    if isinstance(meds, list):
+        data["medications"] = filter_inactive_medications(meds)
+    iv_meds = data.get("iv_medications")
+    if isinstance(iv_meds, list):
+        data["iv_medications"] = filter_inactive_iv_medications(iv_meds)
 
 def coerce_analysis_payload(data: dict) -> dict:
     if not isinstance(data, dict):
@@ -1967,6 +2033,7 @@ def extract_meds_for_range(file_id: str, start: int, end: int, retries: int = 2)
         "You are extracting medications from a referral PDF.\n"
         "Return ALL meds found in the specified pages only.\n"
         "Include inpatient, home, discharge, infusion, and specialty meds.\n"
+        "Exclude completed, discontinued, or held medications; do not list them.\n"
         "Set context to home/inpatient/discharge/unknown.\n"
         "If any field is missing, use null rather than omitting.\n"
         "Always include evidence items with page/source_field/quote when visible.\n"
@@ -2621,6 +2688,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "MEDICATIONS (DO NOT MISS):\n"
             "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
             "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
+            "- Exclude completed, discontinued, or held medications; do not list them.\n"
             "- Do NOT estimate prices here; the app will estimate in a second step.\n\n"
             "IV MEDICATIONS:\n"
             "- Identify ONLY active medications that require IV administration and are currently ordered/ongoing.\n"
@@ -2688,6 +2756,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
                 time.sleep(throttle_s)
             data["medications"] = merge_med_lists(data.get("medications", []), chunked)
 
+        remove_inactive_medications(data)
         add_missing_info_questions(data)
         apply_wound_rules(data)
 
@@ -2895,6 +2964,7 @@ def analyze():
         "MEDICATIONS (DO NOT MISS):\n"
         "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
         "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
+        "- Exclude completed, discontinued, or held medications; do not list them.\n"
         "- Do NOT estimate prices here; the app will estimate in a second step.\n\n"
         "IV MEDICATIONS:\n"
         "- Identify ONLY active medications that require IV administration and are currently ordered/ongoing.\n"
@@ -2964,6 +3034,7 @@ def analyze():
         chunked_meds = extract_meds_by_page_ranges(file_id, page_count, chunk_size=chunk_size, throttle_s=throttle_s)
         data["medications"] = merge_med_lists(data.get("medications", []), chunked_meds)
 
+    remove_inactive_medications(data)
     add_missing_info_questions(data)
     apply_wound_rules(data)
 
