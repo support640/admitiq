@@ -3442,7 +3442,26 @@ def reports_index():
             "final_score": payload.get("final_score_0_100"),
         })
     log_audit(user_email, "reports_list_view")
-    return render_template("reports.html", rows=report_rows)
+    return render_template("reports.html", rows=report_rows, role=current_user_role())
+
+@app.post("/reports/<int:report_id>/delete")
+@login_required
+@role_required("admin")
+@reauth_required
+def report_delete(report_id: int):
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        report = session_db.execute(
+            select(Report).where(Report.id == report_id, Report.org_id == org_id)
+        ).scalar_one_or_none()
+        if not report:
+            return jsonify({"error": "Report not found"}), 404
+        session_db.delete(report)
+        session_db.commit()
+    log_audit(current_user_email(), "report_delete", report_id=report_id, org_id=org_id)
+    return redirect(url_for("reports_index"))
 
 @app.get("/reports/<int:report_id>")
 @login_required
