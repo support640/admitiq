@@ -3442,13 +3442,19 @@ def reports_index():
             "final_score": payload.get("final_score_0_100"),
         })
     log_audit(user_email, "reports_list_view")
-    return render_template("reports.html", rows=report_rows, role=current_user_role())
+    return render_template(
+        "reports.html",
+        rows=report_rows,
+        role=current_user_role(),
+        is_global_admin=is_global_admin(),
+    )
 
 @app.post("/reports/<int:report_id>/delete")
 @login_required
-@role_required("admin")
 @reauth_required
 def report_delete(report_id: int):
+    if current_user_role() != "admin" and not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
     if not org_id:
         return jsonify({"error": "Organization not set"}), 400

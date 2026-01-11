@@ -55,7 +55,7 @@
                     <td>
                       <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
                       <a class="btn btn-link btn-sm" href="/reports/{{ row.id }}">JSON</a>
-                      {% if role == "admin" %}
+                      {% if role == "admin" or is_global_admin %}
                       <form method="post" action="/reports/{{ row.id }}/delete" class="d-inline" onsubmit="return confirm('Delete this report permanently?');">
                         <button class="btn btn-outline-danger btn-sm" type="submit">Delete</button>
                       </form>
