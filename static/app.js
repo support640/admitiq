@@ -240,6 +240,25 @@ function renderHighCostMeds(data) {
   `;
 }
 
+function renderIvMeds(items) {
+  if (!items || !items.length) return `<div class="text-muted">None noted.</div>`;
+  return `
+    <ul class="mb-0">
+      ${items.map(m => {
+        const name = m.name || "unknown";
+        const freq = m.frequency || "unknown";
+        const days = (m.duration_days === null || m.duration_days === undefined || m.duration_days === "")
+          ? "unknown"
+          : m.duration_days;
+        const freqText = freq.toString().trim();
+        const freqFormatted = freqText ? (freqText[0].toLowerCase() === "q" ? freqText : `Q${freqText}`) : "unknown";
+        const line = `${name} ${freqFormatted} for ${days} Days`;
+        return `<li>${esc(line)}${evidenceBox(m.evidence_quote)}</li>`;
+      }).join("")}
+    </ul>
+  `;
+}
+
 function renderResult(data) {
   const demo = data.patient_demographics || {};
   const qualifyingStay = data.medicare_qualifying_stay || {};
@@ -263,6 +282,7 @@ function renderResult(data) {
   const labs = data.recent_labs_summary || {};
   const surg = data.recent_surgical_history || {};
   const derived = data.derived || {};
+  const ivMeds = data.iv_medications || [];
   const hardStops = derived.hard_stops || [];
   const redFlags = derived.red_flags || [];
   const missingCritical = buildMissingCritical(data);
@@ -427,6 +447,9 @@ function renderResult(data) {
               </div>
               ${renderHighCostMeds(data)}
           `, false, true)}
+          ${accordionItem("acc_iv_meds", "IV Medications", `
+              ${renderIvMeds(ivMeds)}
+          `)}
           ${accordionItem("acc_cog", "Cognition / Decision-making", `
               ${kvRow("A&O x", cog.ao_x || "unknown")}
               ${kvRow("Capacity concerns", cog.capacity_concerns || "unknown")}

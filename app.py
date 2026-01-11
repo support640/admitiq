@@ -107,6 +107,7 @@ SECTION_LAYOUT = [
     "recent_labs_summary",
     "recent_surgical_history",
     "high_cost_medications",
+    "iv_medications",
     "hazards",
     "risks_red_flags",
     "missing_info_questions",
@@ -962,6 +963,19 @@ def coerce_analysis_payload(data: dict) -> dict:
         })
     v1["medications"] = normalized_meds
 
+    iv_meds = data.get("iv_medications", {}) or {}
+    iv_items = []
+    for item in (iv_meds.get("items") or []):
+        if not isinstance(item, dict):
+            continue
+        iv_items.append({
+            "name": value_or_unknown(item.get("name")),
+            "frequency": value_or_unknown(item.get("frequency")),
+            "duration_days": item.get("duration_days"),
+            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+        })
+    v1["iv_medications"] = iv_items
+
     hazards = data.get("hazards", {}) or {}
     hazard_items = []
     for item in (hazards.get("items") or []):
@@ -1700,6 +1714,41 @@ ANALYSIS_SCHEMA_V2 = {
                 "required": ["status", "items"]
             },
 
+            "iv_medications": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "name": {"type": "string"},
+                                "frequency": {"type": "string"},
+                                "duration_days": {"type": ["integer", "null"], "minimum": 0, "maximum": 365},
+                                "evidence": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "page": {"type": ["integer", "null"], "minimum": 0},
+                                            "source_field": {"type": "string"},
+                                            "quote": {"type": "string"}
+                                        },
+                                        "required": ["page", "source_field", "quote"]
+                                    }
+                                }
+                            },
+                            "required": ["name", "frequency", "duration_days", "evidence"]
+                        }
+                    }
+                },
+                "required": ["status", "items"]
+            },
+
             # -------------------------
             # Hazards / risks
             # -------------------------
@@ -1768,6 +1817,7 @@ ANALYSIS_SCHEMA_V2 = {
             "allergies", "diet", "polst_advance_directives", "tubes", "dialysis", "wound_management",
             "therapy_needs", "fall_risk", "dme", "recent_labs_summary", "recent_surgical_history",
             "med_cost_status", "medications",
+            "iv_medications",
             "hazards", "risks_red_flags",
             "missing_info_questions", "recommended_next_steps",
             "low_confidence_or_possible_missed_items"
@@ -2572,6 +2622,9 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
             "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
             "- Do NOT estimate prices here; the app will estimate in a second step.\n\n"
+            "IV MEDICATIONS:\n"
+            "- If IV medications are required at SNF, list them in iv_medications with frequency and duration in days.\n"
+            "- Use duration_days when stated; otherwise use null and include evidence.\n\n"
             "FALL RISK:\n"
             "- Include implied fall language (slipping/sliding from chair, found on floor, loss of balance, dizziness/orthostatics).\n\n"
             "OXYGEN:\n"
@@ -2841,6 +2894,9 @@ def analyze():
         "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
         "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
         "- Do NOT estimate prices here; the app will estimate in a second step.\n\n"
+        "IV MEDICATIONS:\n"
+        "- If IV medications are required at SNF, list them in iv_medications with frequency and duration in days.\n"
+        "- Use duration_days when stated; otherwise use null and include evidence.\n\n"
         "FALL RISK:\n"
         "- Include implied fall language (slipping/sliding from chair, found on floor, loss of balance, dizziness/orthostatics).\n\n"
         "OXYGEN:\n"
