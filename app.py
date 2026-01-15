@@ -31,7 +31,7 @@ app.config["MAX_CONTENT_LENGTH"] = 45 * 1024 * 1024  # 45MB
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-change-me")
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=int(os.getenv("SESSION_LIFETIME_SECONDS", "3600")))
 app.config["SESSION_COOKIE_SECURE"] = True
-app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["PREFERRED_URL_SCHEME"] = "https"
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
@@ -2978,6 +2978,10 @@ def analyze():
     pdf_bytes = f.read()
     if not pdf_bytes:
         return jsonify({"error": "Uploaded file is empty"}), 400
+    if not pdf_bytes.startswith(b"%PDF"):
+        return jsonify({"error": "Invalid PDF file."}), 400
+    if not pdf_bytes.startswith(b"%PDF"):
+        return jsonify({"error": "Invalid PDF file."}), 400
 
     uploaded = client.files.create(
         file=(safe_name, BytesIO(pdf_bytes), "application/pdf"),
@@ -3132,6 +3136,8 @@ def analyze_start():
     pdf_bytes = f.read()
     if not pdf_bytes:
         return jsonify({"error": "Uploaded file is empty"}), 400
+    if not pdf_bytes.startswith(b"%PDF"):
+        return jsonify({"error": "Invalid PDF file."}), 400
 
     job_id = uuid4().hex
     create_job(job_id, current_user_email(), current_user_org_id())

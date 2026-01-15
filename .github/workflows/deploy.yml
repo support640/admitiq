@@ -29,6 +29,20 @@ jobs:
               sudo nginx -t
               sudo systemctl reload nginx
             fi
+            if ! command -v fail2ban-client >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y fail2ban
+              sudo systemctl enable --now fail2ban
+            fi
+            if ! cmp -s /home/ubuntu/admitiq/app/deploy/fail2ban/jail.local /etc/fail2ban/jail.d/admitiq.conf; then
+              sudo install -m 644 -D /home/ubuntu/admitiq/app/deploy/fail2ban/jail.local /etc/fail2ban/jail.d/admitiq.conf
+              sudo systemctl restart fail2ban
+            fi
+            if ! cmp -s /home/ubuntu/admitiq/app/deploy/fail2ban/filter.d/nginx-limit-req.conf /etc/fail2ban/filter.d/nginx-limit-req.conf; then
+              sudo install -m 644 -D /home/ubuntu/admitiq/app/deploy/fail2ban/filter.d/nginx-limit-req.conf /etc/fail2ban/filter.d/nginx-limit-req.conf
+              sudo systemctl restart fail2ban
+            fi
+            sudo fail2ban-client status
             /home/ubuntu/admitiq/venv/bin/pip install -r requirements.txt
             sudo systemctl restart admitiq.service
           EOF
