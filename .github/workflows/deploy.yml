@@ -24,6 +24,11 @@ jobs:
             set -euo pipefail
             cd /home/ubuntu/admitiq/app
             git pull origin main
+            if ! cmp -s /home/ubuntu/admitiq/app/deploy/nginx/admitiq.conf /etc/nginx/sites-available/admitiq; then
+              sudo cp /home/ubuntu/admitiq/app/deploy/nginx/admitiq.conf /etc/nginx/sites-available/admitiq
+              sudo nginx -t
+              sudo systemctl reload nginx
+            fi
             /home/ubuntu/admitiq/venv/bin/pip install -r requirements.txt
             sudo systemctl restart admitiq.service
           EOF
