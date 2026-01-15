@@ -5,6 +5,8 @@ const errorBox = document.getElementById("errorBox");
 const progressBar = document.getElementById("progressBar");
 const progressText = document.getElementById("progressText");
 let eventSource = null;
+let pollTimer = null;
+let pollAttempts = 0;
 let integrationsTimer = null;
 
 function initIntegrationsSlider() {
@@ -63,6 +65,61 @@ function setProgressText(text) {
 function resetProgress() {
   setProgress(0);
   setProgressText("Analyzing referral PDF…");
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+async function pollJobStatus(jobId) {
+  pollAttempts += 1;
+  try {
+    const res = await fetch(`/analyze_status/${jobId}`);
+    if (!res.ok) {
+      throw new Error(`Status ${res.status}`);
+    }
+    const data = await res.json();
+    setProgress(data.progress || 0);
+    if (data.message) {
+      setProgressText(data.message);
+    }
+    if (data.status === "done") {
+      stopPolling();
+      loading.classList.add("d-none");
+      setProgress(100);
+      renderResult(data.result || {});
+      return;
+    }
+    if (data.status === "error") {
+      stopPolling();
+      loading.classList.add("d-none");
+      errorBox.classList.remove("d-none");
+      errorBox.className = "alert alert-danger mt-3";
+      errorBox.innerHTML = esc(data.error || "Error");
+    }
+  } catch (_err) {
+    if (pollAttempts >= 3) {
+      setProgressText("Reconnecting…");
+    }
+    if (pollAttempts >= 120) {
+      stopPolling();
+      loading.classList.add("d-none");
+      errorBox.classList.remove("d-none");
+      errorBox.className = "alert alert-danger mt-3";
+      errorBox.innerHTML = "Timed out waiting for results.";
+    }
+  }
+}
+
+function startPolling(jobId) {
+  stopPolling();
+  pollAttempts = 0;
+  setProgressText("Connection lost. Checking status…");
+  pollJobStatus(jobId);
+  pollTimer = setInterval(() => pollJobStatus(jobId), 5000);
 }
 
 function esc(s) {
@@ -570,6 +627,7 @@ if (form) {
     errorBox.innerHTML = "";
     loading.classList.remove("d-none");
     resetProgress();
+    stopPolling();
     if (eventSource) {
       eventSource.close();
       eventSource = null;
@@ -613,29 +671,18 @@ if (form) {
     eventSource.addEventListener("result", (event) => {
       loading.classList.add("d-none");
       setProgress(100);
+      stopPolling();
       eventSource.close();
       eventSource = null;
       const payload = JSON.parse(event.data);
       renderResult(payload);
     });
     eventSource.addEventListener("error", (event) => {
-      loading.classList.add("d-none");
       if (eventSource) {
         eventSource.close();
         eventSource = null;
       }
-      let msg = "Error while streaming results.";
-      try {
-        if (event.data) {
-          const payload = JSON.parse(event.data);
-          msg = payload.error || msg;
-        }
-      } catch (_err) {
-        // ignore parse errors
-      }
-      errorBox.classList.remove("d-none");
-      errorBox.className = "alert alert-danger mt-3";
-      errorBox.innerHTML = esc(msg);
+      startPolling(jobId);
     });
   });
 }

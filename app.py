@@ -55,8 +55,6 @@ MEDS_MODEL = os.getenv("OPENAI_MEDS_MODEL", "gpt-4o-mini")
 HIGH_COST_THRESHOLD_MONTHLY_USD = 3500.0
 UNKNOWN_STRINGS = {"", "unknown", "n/a", "na", "?", "unsure", "none"}
 REQUESTS_SESSION = requests.Session()
-JOB_STORE: dict[str, dict[str, Any]] = {}
-JOB_LOCK = threading.Lock()
 MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_SECONDS = int(os.getenv("LOCKOUT_SECONDS", "900"))
 REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
@@ -335,6 +333,19 @@ class AuditLog(Base):
     report_id = Column(Integer, nullable=True)
     ts = Column(Integer, nullable=False)
     meta = Column(Text, nullable=True)
+
+class AnalysisJob(Base):
+    __tablename__ = "analysis_jobs"
+    id = Column(String, primary_key=True)
+    user_email = Column(String, nullable=False, index=True)
+    org_id = Column(Integer, nullable=True, index=True)
+    status = Column(String, nullable=False, index=True)
+    progress = Column(Integer, nullable=False, default=0)
+    message = Column(Text, nullable=True)
+    result_json = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    created_at = Column(Integer, nullable=False)
+    updated_at = Column(Integer, nullable=False)
 
 Base.metadata.create_all(ENGINE)
 
@@ -2634,12 +2645,57 @@ def apply_wound_rules(data: dict) -> None:
         if norm_str(wound.get("lal_recommended", "")) not in ("yes", "no"):
             wound["lal_recommended"] = "unknown"
 
+def create_job(job_id: str, user_email: str, org_id: int | None) -> None:
+    now_ts = int(time.time())
+    with SessionLocal() as session_db:
+        job = AnalysisJob(
+            id=job_id,
+            user_email=user_email,
+            org_id=org_id,
+            status="pending",
+            progress=0,
+            message="Queued",
+            created_at=now_ts,
+            updated_at=now_ts,
+        )
+        session_db.add(job)
+        session_db.commit()
+
 def update_job(job_id: str, **updates: Any) -> None:
-    with JOB_LOCK:
-        job = JOB_STORE.get(job_id)
+    now_ts = int(time.time())
+    with SessionLocal() as session_db:
+        job = session_db.get(AnalysisJob, job_id)
         if not job:
             return
-        job.update(updates)
+        if "result" in updates:
+            updates["result_json"] = json.dumps(updates.pop("result"))
+        for key, value in updates.items():
+            setattr(job, key, value)
+        job.updated_at = now_ts
+        session_db.commit()
+
+def get_job(job_id: str) -> dict[str, Any] | None:
+    with SessionLocal() as session_db:
+        job = session_db.get(AnalysisJob, job_id)
+        if not job:
+            return None
+        return {
+            "id": job.id,
+            "user_email": job.user_email,
+            "org_id": job.org_id,
+            "status": job.status,
+            "progress": job.progress,
+            "message": job.message or "",
+            "result_json": job.result_json,
+            "error": job.error,
+        }
+
+def can_access_job(job: dict[str, Any], user_email: str, org_id: int | None, is_admin: bool) -> bool:
+    if is_admin:
+        return True
+    if job.get("org_id") is None:
+        return job.get("user_email") == user_email
+    return job.get("org_id") == org_id
 
 def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: str, org_id: int | None) -> None:
     try:
@@ -2788,16 +2844,16 @@ def stream_job(job_id: str):
     last_send = time.monotonic()
     heartbeat_s = float(os.getenv("SSE_HEARTBEAT_SECONDS", "15"))
     while True:
-        with JOB_LOCK:
-            job = JOB_STORE.get(job_id)
-            if not job:
-                yield "event: error\ndata: Job not found\n\n"
-                return
-            status = job.get("status", "pending")
-            progress = job.get("progress", 0)
-            message = job.get("message", "")
-            result = job.get("result")
-            error = job.get("error")
+        job = get_job(job_id)
+        if not job:
+            payload = json.dumps({"error": "Job not found"})
+            yield f"event: error\ndata: {payload}\n\n"
+            return
+        status = job.get("status", "pending")
+        progress = job.get("progress", 0)
+        message = job.get("message", "")
+        result_json = job.get("result_json")
+        error = job.get("error")
 
         if progress != last_progress:
             payload = json.dumps({"progress": progress, "message": message})
@@ -2806,7 +2862,8 @@ def stream_job(job_id: str):
             last_send = time.monotonic()
 
         if status == "done":
-            yield f"event: result\ndata: {json.dumps(result)}\n\n"
+            result_payload = result_json or "{}"
+            yield f"event: result\ndata: {result_payload}\n\n"
             return
         if status == "error":
             yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
@@ -3077,12 +3134,7 @@ def analyze_start():
         return jsonify({"error": "Uploaded file is empty"}), 400
 
     job_id = uuid4().hex
-    with JOB_LOCK:
-        JOB_STORE[job_id] = {
-            "status": "pending",
-            "progress": 0,
-            "message": "Queued"
-        }
+    create_job(job_id, current_user_email(), current_user_org_id())
 
     thread = threading.Thread(
         target=run_analysis_job,
@@ -3095,12 +3147,37 @@ def analyze_start():
 @app.get("/analyze_stream/<job_id>")
 @login_required
 def analyze_stream(job_id: str):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    if not can_access_job(job, current_user_email(), current_user_org_id(), is_global_admin()):
+        return jsonify({"error": "Forbidden"}), 403
     headers = {
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
         "Connection": "keep-alive",
     }
     return Response(stream_with_context(stream_job(job_id)), mimetype="text/event-stream", headers=headers)
+
+@app.get("/analyze_status/<job_id>")
+@login_required
+@role_required("admin", "reviewer")
+def analyze_status(job_id: str):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    if not can_access_job(job, current_user_email(), current_user_org_id(), is_global_admin()):
+        return jsonify({"error": "Forbidden"}), 403
+    payload: dict[str, Any] = {
+        "job_id": job["id"],
+        "status": job["status"],
+        "progress": job.get("progress", 0),
+        "message": job.get("message", ""),
+        "error": job.get("error"),
+    }
+    if job["status"] == "done" and job.get("result_json"):
+        payload["result"] = safe_json_load(job["result_json"]) or {}
+    return jsonify(payload)
 
 @app.route("/login", methods=["GET", "POST"])
 def login_page():
