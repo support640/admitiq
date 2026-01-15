@@ -2971,11 +2971,6 @@ def diagnostics_openai():
         "meds_model": MEDS_MODEL,
     })
 
-@app.get("/diagnostics/sentry")
-@login_required
-@role_required("admin")
-def diagnostics_sentry():
-    raise RuntimeError("Sentry test error")
 
 @app.post("/analyze")
 @login_required
