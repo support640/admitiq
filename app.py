@@ -19,6 +19,8 @@ from sqlalchemy import create_engine, Column, Integer, String, Text, select, tex
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
 import requests
+import sentry_sdk
+from sentry_sdk.integrations.flask import FlaskIntegration
 import time
 import sqlite3
 from pypdf import PdfReader
@@ -34,6 +36,15 @@ app.config["SESSION_COOKIE_SECURE"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["PREFERRED_URL_SCHEME"] = "https"
+
+sentry_dsn = os.getenv("SENTRY_DSN", "").strip()
+if sentry_dsn:
+    sentry_sdk.init(
+        dsn=sentry_dsn,
+        integrations=[FlaskIntegration()],
+        traces_sample_rate=0.0,
+        send_default_pii=False,
+    )
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 class PHIRedactionFilter(logging.Filter):
