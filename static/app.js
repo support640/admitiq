@@ -188,7 +188,13 @@ function evidenceAttrs(items) {
 }
 function decisionBadge(decision) {
   const map = { accept: "text-bg-success", needs_review: "text-bg-warning", decline: "text-bg-danger" };
-  return `<span class="badge rounded-pill ${map[decision] || "text-bg-secondary"}">${esc(decision)}</span>`;
+  const labelMap = { accept: "Accept", needs_review: "Needs Review", decline: "Decline" };
+  return `<span class="badge rounded-pill ${map[decision] || "text-bg-secondary"}">${esc(labelMap[decision] || decision || "unknown")}</span>`;
+}
+
+function decisionLabel(decision) {
+  const labelMap = { accept: "Accept", needs_review: "Needs Review", decline: "Decline" };
+  return labelMap[decision] || (decision || "unknown");
 }
 
 function pill(text, level="secondary") {
@@ -425,7 +431,7 @@ function renderResult(data) {
     <div class="sticky-summary">
       <div class="summary-main">
         <div class="summary-title">Decision</div>
-        ${decisionBadge(data.final_decision)}
+        <div class="summary-decision fw-semibold">${esc(decisionLabel(data.final_decision))}</div>
         <div class="summary-sub">${esc(data.one_sentence_summary || "")}</div>
         <div class="small text-muted mt-1">Confidence: ${esc(data.confidence_0_1)}</div>
       </div>
@@ -479,6 +485,16 @@ function renderResult(data) {
             <ul class="mb-0">${(data.policy_reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>
           </div>` : ""
         }
+        <details class="mt-3">
+          <summary class="text-muted small">How these are calculated</summary>
+          <div class="small text-muted mt-2">
+            <div><strong>Safety</strong>: derived from clinical risks (e.g., oxygen needs, wounds, falls, dialysis) and hard stops.</div>
+            <div><strong>Financial</strong>: derived from payor mix and high-cost medication flags.</div>
+            <div><strong>Long-term</strong>: derived from discharge barriers, social risks, and Medicaid indicators.</div>
+            <div><strong>Distance</strong>: placeholder from address checks (not currently calculated).</div>
+            <div><strong>Hard stops</strong>: deterministic rules based on facility constraints (e.g., max oxygen LPM).</div>
+          </div>
+        </details>
       </div>
     </div>
     <div class="alert alert-warning">
