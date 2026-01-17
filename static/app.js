@@ -427,6 +427,13 @@ function renderResult(data) {
   const meds = data.medications || [];
   const highCostCount = uniqueMeds(meds.filter(m => m.high_cost_risk === "high")).length;
 
+  const missingCriticalBox = missingCritical.length ? `
+    <div class="alert alert-warning">
+      <strong>Missing critical info:</strong>
+      <ul class="mb-0">${missingCritical.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+    </div>
+  ` : "";
+
   const decisionSummary = `
     <div class="decision-summary">
       <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
@@ -481,13 +488,6 @@ function renderResult(data) {
       </details>
     </div>
   `;
-
-  const missingCriticalBox = missingCritical.length ? `
-    <div class="alert alert-warning">
-      <strong>Missing critical info:</strong>
-      <ul class="mb-0">${missingCritical.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
-    </div>
-  ` : "";
 
   const header = `
     <div class="card shadow-sm border-0 mb-3">

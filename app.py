@@ -36,6 +36,12 @@ app.config["SESSION_COOKIE_SECURE"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["PREFERRED_URL_SCHEME"] = "https"
+STATIC_VERSION = os.getenv("STATIC_VERSION", "").strip()
+if not STATIC_VERSION:
+    try:
+        STATIC_VERSION = str(int(os.path.getmtime(os.path.join(app.root_path, "static", "app.js"))))
+    except OSError:
+        STATIC_VERSION = "1"
 
 sentry_dsn = os.getenv("SENTRY_DSN", "").strip()
 if sentry_dsn:
@@ -620,6 +626,7 @@ def inject_nav_context():
         "nav_role": current_user_role(),
         "nav_is_global_admin": is_global_admin(),
         "nav_home_url": "/admin/org-requests" if is_global_admin() else "/",
+        "static_version": STATIC_VERSION,
     }
 
 
