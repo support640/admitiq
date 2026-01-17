@@ -72,7 +72,8 @@ REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
 GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "support@admitiq.io").strip().lower()
 ADMIN_ORG_NAME = os.getenv("ADMIN_ORG_NAME", "admin")
-DEMO_ADMIN_EMAIL = os.getenv("DEMO_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
+DEMO_ADMIN_EMAILS_RAW = os.getenv("DEMO_ADMIN_EMAILS", "skalam02@gmail.com,johnflynch14@gmail.com")
+DEMO_ADMIN_EMAILS = {e.strip().lower() for e in DEMO_ADMIN_EMAILS_RAW.split(",") if e.strip()}
 DEMO_ORG_NAME = os.getenv("DEMO_ORG_NAME", "Demo Facility")
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "support@admitiq.io").strip()
 CONTACT_FROM_EMAIL = os.getenv("CONTACT_FROM_EMAIL", SUPPORT_EMAIL).strip()
@@ -3483,7 +3484,7 @@ def login_page():
         user = fetch_user_by_email(email)
         now_ts = int(time.time())
         is_global_admin_email = email == GLOBAL_ADMIN_EMAIL
-        is_demo_email = email == DEMO_ADMIN_EMAIL
+        is_demo_email = email in DEMO_ADMIN_EMAILS
         if user and user.locked_until and user.locked_until <= now_ts:
             with SessionLocal() as session_db:
                 db_user = session_db.get(User, user.id)
@@ -3658,7 +3659,7 @@ def auth_callback():
     user_info = oauth.google.get("userinfo").json()
     email = normalize_email(user_info.get("email", ""))
     is_global_admin_email = email == GLOBAL_ADMIN_EMAIL
-    is_demo_email = email == DEMO_ADMIN_EMAIL
+    is_demo_email = email in DEMO_ADMIN_EMAILS
     name = (user_info.get("name") or email.split("@")[0] or "User").strip()
     org = get_default_org()
     if is_demo_email:
