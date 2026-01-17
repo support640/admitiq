@@ -870,4 +870,42 @@ h1, h2, h3, h4, h5, h6, .brand-title {
     padding: 22px;
   }
 }
+
+.integration-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.integration-admin-card {
+  border-radius: 16px;
+  padding: 16px;
+  border: 1px solid rgba(16, 20, 24, 0.12);
+  background: rgba(255, 255, 255, 0.85);
+  display: grid;
+  gap: 8px;
+}
+
+.integration-name {
+  font-weight: 600;
+}
+
+.integration-desc {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.integration-status {
+  align-self: start;
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f5f59;
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-weight: 600;
+}
+
+.integration-note {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
   

@@ -3508,6 +3508,16 @@ def admin_users():
         user=session.get("user")
     )
 
+@app.get("/integrations")
+@login_required
+@role_required("admin")
+def integrations():
+    return render_template(
+        "integrations.html",
+        user=session.get("user"),
+        is_global_admin=is_global_admin()
+    )
+
 @app.post("/admin/users/<int:user_id>/delete")
 def admin_user_delete(user_id: int):
     if not is_global_admin():
