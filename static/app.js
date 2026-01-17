@@ -770,11 +770,27 @@ const reportDataEl = document.getElementById("reportDataUrl");
 if (reportDataEl && result) {
   const url = reportDataEl.dataset.url;
   fetch(url)
-    .then((res) => res.json())
-    .then((data) => {
-      renderResult(data);
+    .then(async (res) => {
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(`Report fetch failed (${res.status}): ${text.slice(0, 200)}`);
+      }
+      try {
+        return JSON.parse(text);
+      } catch (err) {
+        throw new Error(`Report JSON parse failed: ${err} | ${text.slice(0, 200)}`);
+      }
     })
-    .catch((_err) => {
+    .then((data) => {
+      try {
+        renderResult(data);
+      } catch (err) {
+        console.error("Report render failed", err);
+        throw err;
+      }
+    })
+    .catch((err) => {
+      console.error("Report load failed", err);
       if (errorBox) {
         errorBox.classList.remove("d-none");
         errorBox.className = "alert alert-danger mt-3";
