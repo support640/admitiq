@@ -391,6 +391,7 @@ function renderIvMeds(items) {
 }
 
 function renderResult(data) {
+  if (!result) return;
   const demo = data.patient_demographics || {};
   const qualifyingStay = data.medicare_qualifying_stay || {};
   const addr = data.address || {};
@@ -706,7 +707,7 @@ function renderResult(data) {
 if (form) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    result.innerHTML = "";
+    if (result) result.innerHTML = "";
     errorBox.classList.add("d-none");
     errorBox.innerHTML = "";
     loading.classList.remove("d-none");

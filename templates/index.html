@@ -91,8 +91,8 @@
   </section>
 
   <main class="container app-shell">
-    <div class="row g-4">
-      <div class="col-12 col-lg-4">
+    <div class="row g-4 justify-content-center">
+      <div class="col-12 col-lg-6">
         <div class="card panel shadow-sm border-0">
           <div class="card-body p-4">
             <div class="panel-title">Upload referral PDF</div>
@@ -128,26 +128,6 @@
             <div class="mt-4 small text-muted">
               <strong>Note:</strong> Medication monthly costs are estimates (no web lookup). Anything near/over the threshold should be manually verified.
             </div>
-          </div>
-        </div>
-
-        <div class="card panel shadow-sm border-0 mt-4">
-          <div class="card-body p-4">
-            <div class="panel-title">Framework v1</div>
-            <ul class="small text-muted mb-0">
-              <li>O₂ &gt; {{ max_oxygen_lpm }} LPM = hard stop</li>
-              <li>Medicaid + discharge barriers = long-term stay risk</li>
-              <li>High-cost meds = estimated &gt; ${{ "{:,.0f}".format(high_cost_threshold) }}/mo</li>
-              <li>Fall risk includes implied events (“slipped from chair”)</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      <div class="col-12 col-lg-8">
-        <div id="result" class="result-area">
-          <div class="result-placeholder">
-            Upload a referral PDF to generate a decision memo.
           </div>
         </div>
       </div>
