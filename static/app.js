@@ -427,6 +427,7 @@ function renderResult(data) {
         <div class="summary-title">Decision</div>
         ${decisionBadge(data.final_decision)}
         <div class="summary-sub">${esc(data.one_sentence_summary || "")}</div>
+        <div class="small text-muted mt-1">Confidence: ${esc(data.confidence_0_1)}</div>
       </div>
       <div class="summary-pills">
         ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
@@ -449,47 +450,29 @@ function renderResult(data) {
 
   const header = `
     ${stickySummary}
+    ${missingCriticalBox}
     <div class="card shadow-sm border-0 mb-3">
       <div class="card-body p-4">
-        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
-          <div>
-            <div class="d-flex align-items-center gap-2">
-              <div class="h5 mb-0">Decision Memo</div>
-              ${decisionBadge(data.final_decision)}
-            </div>
-            <div class="text-muted mt-1">${esc(data.one_sentence_summary)}</div>
-          </div>
-          <div class="text-end">
-            <div class="small text-muted">Confidence: ${esc(data.confidence_0_1)}</div>
-          </div>
+        <div class="h6 mb-3">Decision drivers</div>
+        <div class="d-flex flex-wrap gap-2">
+          ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
+          ${pill(`Financial: ${derived.financial_risk || "unknown"}`, riskLevelToColor(derived.financial_risk))}
+          ${pill(`Long-term: ${derived.long_term_stay_risk || "unknown"}`, riskLevelToColor(derived.long_term_stay_risk))}
+          ${pill(`Distance: ${derived.distance_status || "unknown"}`, "secondary")}
+          ${pill(`Hard stops: ${hardStops.length}`, hardStops.length ? "danger" : "secondary")}
         </div>
-
-        <div class="row g-2 mt-3">
-          <div class="col-12">
-            <div class="kpi h-100">
-              <div class="d-flex flex-wrap gap-2">
-                ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
-                ${pill(`Financial: ${derived.financial_risk || "unknown"}`, riskLevelToColor(derived.financial_risk))}
-                ${pill(`Long-term: ${derived.long_term_stay_risk || "unknown"}`, riskLevelToColor(derived.long_term_stay_risk))}
-                ${pill(`Distance: ${derived.distance_status || "unknown"}`, "secondary")}
-              </div>
-              ${hardStops.length ? `
-                <div class="alert alert-danger mt-3 mb-0">
-                  <strong>Hard stops:</strong>
-                  <ul class="mb-0">${hardStops.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
-                </div>` : ""
-              }
-            </div>
-          </div>
-        </div>
-
+        ${hardStops.length ? `
+          <div class="alert alert-danger mt-3 mb-0">
+            <strong>Hard stops:</strong>
+            <ul class="mb-0">${hardStops.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+          </div>` : ""
+        }
         ${redFlags.length ? `
           <div class="mt-3">
             <div class="text-muted small mb-1">Red flags</div>
             ${listItemsWithFlags(redFlags, [])}
           </div>` : ""
         }
-
         ${(data.policy_reasons || []).length ? `
           <div class="mt-3">
             <div class="text-muted small mb-1">Policy reasons</div>
@@ -497,6 +480,9 @@ function renderResult(data) {
           </div>` : ""
         }
       </div>
+    </div>
+    <div class="alert alert-warning">
+      <strong>Human sign-off required:</strong> verify evidence quotes and document the final disposition.
     </div>
   `;
 
@@ -552,8 +538,6 @@ function renderResult(data) {
           ${listItems(sdx.items || [], pickEvidence(sdx.items_evidence, sdx.evidence_items || sdx.evidence_quote))}
           ${evidenceBox(sdx.evidence_items || sdx.evidence_quote)}
         </div>
-
-        ${missingCriticalBox}
 
         <div class="mt-3">
           <div class="h6 mb-2">Recommended next steps</div>
@@ -690,17 +674,12 @@ function renderResult(data) {
       </div>
     </div>
 
-    <div class="alert alert-warning">
-      <strong>Human sign-off required:</strong> verify evidence quotes and document the final disposition.
-    </div>
   `;
 
   result.innerHTML = `
     ${header}
-    <div class="row g-4">
-      <div class="col-12 col-lg-5">${snapshot}</div>
-      <div class="col-12 col-lg-7">${details}</div>
-    </div>
+    ${snapshot}
+    ${details}
   `;
 }
 
