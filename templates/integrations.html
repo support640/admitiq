@@ -14,19 +14,43 @@
 <body>
   <header class="app-topbar">
     <div class="container app-topbar-inner">
-      <div class="brand">
+      <a class="brand brand-link text-decoration-none" href="/">
         <img class="brand-mark" src="{{ url_for('static', filename='brand/logo.svg') }}" alt="Company logo">
         <div>
           <div class="brand-title">AdmitIQ</div>
           <div class="brand-sub">Integration roadmap</div>
         </div>
-      </div>
+      </a>
       <div class="status-pills">
-        <a class="status-pill text-decoration-none" href="/">Home</a>
-        <a class="status-pill text-decoration-none" href="/settings">Settings</a>
-        <a class="status-pill text-decoration-none" href="/reports">Reports</a>
-        {% if is_global_admin %}
+        {% if nav_is_global_admin and not nav_impersonating %}
+        <a class="status-pill text-decoration-none" href="/admin/org-requests">Admin</a>
         <a class="status-pill text-decoration-none" href="/admin/users">Users</a>
+        {% endif %}
+        {% if nav_impersonating or not nav_is_global_admin %}
+        <a class="status-pill text-decoration-none" href="/">Dashboard</a>
+        <a class="status-pill text-decoration-none" href="/reports">Reports</a>
+        {% if nav_role == "admin" %}
+        <a class="status-pill text-decoration-none" href="/settings">Settings</a>
+        <a class="status-pill text-decoration-none" href="/org/approvals">Approvals</a>
+        <a class="status-pill text-decoration-none" href="/integrations">Integrations</a>
+        {% endif %}
+        {% endif %}
+        {% if nav_is_global_admin %}
+          {% if nav_impersonating %}
+          <span class="status-pill status-pill-muted">Testing: {{ nav_impersonated_org }} ({{ nav_impersonated_role }})</span>
+          <form class="impersonate-form" method="post" action="/admin/impersonate/stop">
+            <button class="status-pill" type="submit">Exit test org</button>
+          </form>
+          {% else %}
+          <form class="impersonate-form" method="post" action="/admin/impersonate">
+            <select class="form-select form-select-sm" name="role">
+              <option value="admin">Org admin</option>
+              <option value="reviewer" selected>Reviewer</option>
+              <option value="viewer">Viewer</option>
+            </select>
+            <button class="status-pill" type="submit">Enter test org</button>
+          </form>
+          {% endif %}
         {% endif %}
         <a class="status-pill text-decoration-none" href="/logout">Logout</a>
       </div>

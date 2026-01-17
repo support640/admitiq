@@ -51,6 +51,15 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   gap: 14px;
 }
 
+.brand-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.brand-link:hover {
+  color: inherit;
+}
+
 .brand-mark {
   height: 60px;
   width: auto;
@@ -82,6 +91,16 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   padding: 7px 14px;
   font-size: 0.9rem;
   color: var(--muted);
+}
+
+.status-pill-muted {
+  color: var(--muted);
+}
+
+.impersonate-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .topbar-actions .btn-signup {

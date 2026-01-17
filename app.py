@@ -72,6 +72,7 @@ REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
 GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
 ADMIN_ORG_NAME = os.getenv("ADMIN_ORG_NAME", "admin")
+GLOBAL_ADMIN_TEST_ORG_NAME = os.getenv("GLOBAL_ADMIN_TEST_ORG_NAME", "Global Admin Sandbox")
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "support@admitiq.io").strip()
 CONTACT_FROM_EMAIL = os.getenv("CONTACT_FROM_EMAIL", SUPPORT_EMAIL).strip()
 
@@ -408,6 +409,9 @@ def get_default_org() -> Organization:
 def get_admin_org() -> Organization:
     return get_or_create_org(ADMIN_ORG_NAME, status="active")
 
+def get_global_admin_test_org() -> Organization:
+    return get_or_create_org(GLOBAL_ADMIN_TEST_ORG_NAME, status="active")
+
 def backfill_org_scopes() -> None:
     org = get_default_org()
     with ENGINE.begin() as conn:
@@ -482,6 +486,13 @@ def log_audit(user_email: str, action: str, report_id: int | None = None, meta: 
         return
     if org_id is None:
         org_id = current_user_org_id()
+    if meta is None:
+        meta = {}
+    if is_global_admin() and is_impersonating():
+        meta = dict(meta)
+        meta.setdefault("impersonated_org_id", session.get("impersonate_org_id"))
+        meta.setdefault("impersonated_role", session.get("impersonate_role"))
+        meta.setdefault("impersonated_org_name", session.get("impersonate_org_name"))
     with SessionLocal() as session:
         entry = AuditLog(
             user_email=user_email,
@@ -593,10 +604,10 @@ def current_user_email() -> str:
     return user.get("email", "unknown")
 
 def current_user_org_id() -> int | None:
-    return session.get("org_id")
+    return session.get("impersonate_org_id") or session.get("org_id")
 
 def current_user_role() -> str:
-    return session.get("role", "viewer")
+    return session.get("impersonate_role") or session.get("role", "viewer")
 
 def current_user_status() -> str:
     return session.get("user_status", "pending")
@@ -606,6 +617,20 @@ def current_org_status() -> str:
 
 def is_global_admin() -> bool:
     return bool(session.get("is_global_admin"))
+
+def is_impersonating() -> bool:
+    return bool(session.get("impersonate_org_id"))
+
+@app.context_processor
+def inject_nav_context():
+    return {
+        "nav_user": session.get("user"),
+        "nav_role": current_user_role(),
+        "nav_is_global_admin": is_global_admin(),
+        "nav_impersonating": is_impersonating(),
+        "nav_impersonated_role": session.get("impersonate_role"),
+        "nav_impersonated_org": session.get("impersonate_org_name"),
+    }
 
 
 # -------------------------
@@ -3224,6 +3249,38 @@ def diagnostics_openai():
         "model": MODEL,
         "meds_model": MEDS_MODEL,
     })
+
+@app.post("/admin/impersonate")
+@login_required
+@role_required("admin")
+@reauth_required
+def admin_impersonate():
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    role = (request.form.get("role") or "reviewer").strip().lower()
+    if role not in {"admin", "reviewer", "viewer"}:
+        role = "reviewer"
+    org = get_global_admin_test_org()
+    session["impersonate_org_id"] = org.id
+    session["impersonate_org_name"] = org.name
+    session["impersonate_role"] = role
+    session["org_status"] = "active"
+    log_audit(current_user_email(), "impersonate_start", meta={"role": role}, org_id=org.id)
+    return redirect(request.referrer or url_for("index"))
+
+@app.post("/admin/impersonate/stop")
+@login_required
+@role_required("admin")
+@reauth_required
+def admin_impersonate_stop():
+    if not is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = session.pop("impersonate_org_id", None)
+    session.pop("impersonate_org_name", None)
+    session.pop("impersonate_role", None)
+    if org_id:
+        log_audit(current_user_email(), "impersonate_stop", org_id=org_id)
+    return redirect(request.referrer or url_for("index"))
 
 
 @app.post("/analyze")
