@@ -93,16 +93,6 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   color: var(--muted);
 }
 
-.status-pill-muted {
-  color: var(--muted);
-}
-
-.impersonate-form {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .topbar-actions .btn-signup {
   background: linear-gradient(135deg, var(--accent) 0%, #ffb449 100%);
   color: #fff;

@@ -70,9 +70,10 @@ MAX_LOGIN_ATTEMPTS = int(os.getenv("MAX_LOGIN_ATTEMPTS", "5"))
 LOCKOUT_SECONDS = int(os.getenv("LOCKOUT_SECONDS", "900"))
 REAUTH_MAX_AGE_SECONDS = int(os.getenv("REAUTH_MAX_AGE_SECONDS", "900"))
 DEFAULT_ORG_NAME = os.getenv("DEFAULT_ORG_NAME", "Default Facility")
-GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
+GLOBAL_ADMIN_EMAIL = os.getenv("GLOBAL_ADMIN_EMAIL", "support@admitiq.io").strip().lower()
 ADMIN_ORG_NAME = os.getenv("ADMIN_ORG_NAME", "admin")
-GLOBAL_ADMIN_TEST_ORG_NAME = os.getenv("GLOBAL_ADMIN_TEST_ORG_NAME", "Global Admin Sandbox")
+DEMO_ADMIN_EMAIL = os.getenv("DEMO_ADMIN_EMAIL", "skalam02@gmail.com").strip().lower()
+DEMO_ORG_NAME = os.getenv("DEMO_ORG_NAME", "Demo Facility")
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "support@admitiq.io").strip()
 CONTACT_FROM_EMAIL = os.getenv("CONTACT_FROM_EMAIL", SUPPORT_EMAIL).strip()
 
@@ -409,8 +410,8 @@ def get_default_org() -> Organization:
 def get_admin_org() -> Organization:
     return get_or_create_org(ADMIN_ORG_NAME, status="active")
 
-def get_global_admin_test_org() -> Organization:
-    return get_or_create_org(GLOBAL_ADMIN_TEST_ORG_NAME, status="active")
+def get_demo_org() -> Organization:
+    return get_or_create_org(DEMO_ORG_NAME, status="active")
 
 def backfill_org_scopes() -> None:
     org = get_default_org()
@@ -486,14 +487,7 @@ def log_audit(user_email: str, action: str, report_id: int | None = None, meta: 
         return
     if org_id is None:
         org_id = current_user_org_id()
-    if meta is None:
-        meta = {}
-    if is_global_admin() and is_impersonating():
-        meta = dict(meta)
-        meta.setdefault("impersonated_org_id", session.get("impersonate_org_id"))
-        meta.setdefault("impersonated_role", session.get("impersonate_role"))
-        meta.setdefault("impersonated_org_name", session.get("impersonate_org_name"))
-    with SessionLocal() as session:
+    with SessionLocal() as session_db:
         entry = AuditLog(
             user_email=user_email,
             org_id=org_id,
@@ -502,8 +496,8 @@ def log_audit(user_email: str, action: str, report_id: int | None = None, meta: 
             ts=int(time.time()),
             meta=json.dumps(meta) if meta else None
         )
-        session.add(entry)
-        session.commit()
+        session_db.add(entry)
+        session_db.commit()
 
 def fetch_user_by_email(email: str) -> User | None:
     if not email:
@@ -604,10 +598,10 @@ def current_user_email() -> str:
     return user.get("email", "unknown")
 
 def current_user_org_id() -> int | None:
-    return session.get("impersonate_org_id") or session.get("org_id")
+    return session.get("org_id")
 
 def current_user_role() -> str:
-    return session.get("impersonate_role") or session.get("role", "viewer")
+    return session.get("role", "viewer")
 
 def current_user_status() -> str:
     return session.get("user_status", "pending")
@@ -618,18 +612,13 @@ def current_org_status() -> str:
 def is_global_admin() -> bool:
     return bool(session.get("is_global_admin"))
 
-def is_impersonating() -> bool:
-    return bool(session.get("impersonate_org_id"))
-
 @app.context_processor
 def inject_nav_context():
     return {
         "nav_user": session.get("user"),
         "nav_role": current_user_role(),
         "nav_is_global_admin": is_global_admin(),
-        "nav_impersonating": is_impersonating(),
-        "nav_impersonated_role": session.get("impersonate_role"),
-        "nav_impersonated_org": session.get("impersonate_org_name"),
+        "nav_home_url": "/admin/org-requests" if is_global_admin() else "/",
     }
 
 
@@ -3171,6 +3160,8 @@ def stream_job(job_id: str):
 # -------------------------
 @app.get("/")
 def index():
+    if is_global_admin():
+        return redirect(url_for("admin_org_requests"))
     return render_template(
         "index.html",
         user=session.get("user"),
@@ -3250,43 +3241,12 @@ def diagnostics_openai():
         "meds_model": MEDS_MODEL,
     })
 
-@app.post("/admin/impersonate")
-@login_required
-@role_required("admin")
-@reauth_required
-def admin_impersonate():
-    if not is_global_admin():
-        return jsonify({"error": "Insufficient permissions"}), 403
-    role = (request.form.get("role") or "reviewer").strip().lower()
-    if role not in {"admin", "reviewer", "viewer"}:
-        role = "reviewer"
-    org = get_global_admin_test_org()
-    session["impersonate_org_id"] = org.id
-    session["impersonate_org_name"] = org.name
-    session["impersonate_role"] = role
-    session["org_status"] = "active"
-    log_audit(current_user_email(), "impersonate_start", meta={"role": role}, org_id=org.id)
-    return redirect(request.referrer or url_for("index"))
-
-@app.post("/admin/impersonate/stop")
-@login_required
-@role_required("admin")
-@reauth_required
-def admin_impersonate_stop():
-    if not is_global_admin():
-        return jsonify({"error": "Insufficient permissions"}), 403
-    org_id = session.pop("impersonate_org_id", None)
-    session.pop("impersonate_org_name", None)
-    session.pop("impersonate_role", None)
-    if org_id:
-        log_audit(current_user_email(), "impersonate_stop", org_id=org_id)
-    return redirect(request.referrer or url_for("index"))
-
-
 @app.post("/analyze")
 @login_required
 @role_required("admin", "reviewer")
 def analyze():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     if "report" not in request.files:
         return jsonify({"error": "Missing file field 'report'"}), 400
 
@@ -3450,6 +3410,8 @@ def analyze():
 @login_required
 @role_required("admin", "reviewer")
 def analyze_start():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     if "report" not in request.files:
         return jsonify({"error": "Missing file field 'report'"}), 400
 
@@ -3520,14 +3482,15 @@ def login_page():
         next_url = request.form.get("next") or url_for("index")
         user = fetch_user_by_email(email)
         now_ts = int(time.time())
-        is_admin_email = email == GLOBAL_ADMIN_EMAIL
+        is_global_admin_email = email == GLOBAL_ADMIN_EMAIL
+        is_demo_email = email == DEMO_ADMIN_EMAIL
         if user and user.locked_until and user.locked_until <= now_ts:
             with SessionLocal() as session_db:
                 db_user = session_db.get(User, user.id)
                 if db_user:
                     db_user.locked_until = None
                     db_user.failed_login_attempts = 0
-                    if is_admin_email:
+                    if is_global_admin_email:
                         db_user.is_global_admin = 1
                         db_user.status = "active"
                 session_db.commit()
@@ -3551,26 +3514,39 @@ def login_page():
                 if db_user:
                     db_user.failed_login_attempts = 0
                     db_user.locked_until = None
-                    if is_admin_email:
+                    if is_global_admin_email:
                         db_user.is_global_admin = 1
                         db_user.status = "active"
                 session_db.commit()
             session.permanent = True
+            org_override = None
+            role_override = None
+            if is_demo_email:
+                org_override = get_demo_org()
+                role_override = "admin"
+                with SessionLocal() as session_db:
+                    db_user = session_db.get(User, user.id)
+                    if db_user:
+                        db_user.org_id = org_override.id
+                        db_user.role = "admin"
+                        db_user.status = "active"
+                        db_user.is_global_admin = 0
+                    session_db.commit()
             session["user"] = {
                 "email": user.email,
                 "name": user.name,
                 "picture": None
             }
-            session["org_id"] = user.org_id
-            session["role"] = user.role or "reviewer"
-            session["user_status"] = "active" if is_admin_email else (user.status or "pending")
-            if user.org_id:
+            session["org_id"] = org_override.id if org_override else (None if is_global_admin_email else user.org_id)
+            session["role"] = role_override or user.role or "reviewer"
+            session["user_status"] = "active" if (is_global_admin_email or is_demo_email) else (user.status or "pending")
+            if session["org_id"]:
                 with SessionLocal() as session_db:
-                    org = session_db.get(Organization, user.org_id)
-                    session["org_status"] = "active" if is_admin_email else (org.status if org else "pending")
+                    org = session_db.get(Organization, session["org_id"])
+                    session["org_status"] = "active" if (is_global_admin_email or is_demo_email) else (org.status if org else "pending")
             else:
-                session["org_status"] = "pending"
-            session["is_global_admin"] = bool(user.is_global_admin) or is_admin_email
+                session["org_status"] = "active" if is_global_admin_email else "pending"
+            session["is_global_admin"] = True if is_global_admin_email else False
             session["reauth_at"] = time.time()
             log_audit(user.email, "login_password")
             if session["user_status"] != "active" or session["org_status"] != "active":
@@ -3681,9 +3657,14 @@ def auth_callback():
     token = oauth.google.authorize_access_token()
     user_info = oauth.google.get("userinfo").json()
     email = normalize_email(user_info.get("email", ""))
-    is_admin_email = email == GLOBAL_ADMIN_EMAIL
+    is_global_admin_email = email == GLOBAL_ADMIN_EMAIL
+    is_demo_email = email == DEMO_ADMIN_EMAIL
     name = (user_info.get("name") or email.split("@")[0] or "User").strip()
     org = get_default_org()
+    if is_demo_email:
+        org = get_demo_org()
+    if is_global_admin_email:
+        org = None
     if email:
         user = fetch_user_by_email(email)
         if not user:
@@ -3691,11 +3672,20 @@ def auth_callback():
                 email=email,
                 name=name,
                 password=None,
-                org_id=org.id,
-                role="reviewer",
+                org_id=org.id if org else None,
+                role="admin" if is_demo_email else "reviewer",
                 status="active",
-                is_global_admin=1 if is_admin_email else 0
+                is_global_admin=1 if is_global_admin_email else 0
             )
+        elif is_demo_email and org:
+            with SessionLocal() as session_db:
+                db_user = session_db.get(User, user.id)
+                if db_user:
+                    db_user.org_id = org.id
+                    db_user.role = "admin"
+                    db_user.status = "active"
+                    db_user.is_global_admin = 0
+                session_db.commit()
     user = fetch_user_by_email(email)
     session.permanent = True
     session["user"] = {
@@ -3703,11 +3693,24 @@ def auth_callback():
         "name": name,
         "picture": user_info.get("picture")
     }
-    session["org_id"] = user.org_id if user else org.id
-    session["role"] = user.role if user else "reviewer"
-    session["user_status"] = "active" if is_admin_email else (user.status if user else "active")
-    session["org_status"] = "active" if is_admin_email else org.status
-    session["is_global_admin"] = bool(user and user.is_global_admin) or is_admin_email
+    if is_demo_email:
+        session["org_id"] = org.id if org else None
+        session["role"] = "admin"
+        session["user_status"] = "active"
+        session["org_status"] = "active"
+        session["is_global_admin"] = False
+    elif is_global_admin_email:
+        session["org_id"] = None
+        session["role"] = "admin"
+        session["user_status"] = "active"
+        session["org_status"] = "active"
+        session["is_global_admin"] = True
+    else:
+        session["org_id"] = user.org_id if user else (org.id if org else None)
+        session["role"] = user.role if user else "reviewer"
+        session["user_status"] = user.status if user else "active"
+        session["org_status"] = org.status if org else "pending"
+        session["is_global_admin"] = bool(user and user.is_global_admin)
     session["reauth_at"] = time.time()
     log_audit(email, "login_google")
     next_url = session.pop("reauth_next", None) or session.pop("login_next", None) or url_for("index")
@@ -3826,6 +3829,8 @@ def admin_users():
 @login_required
 @role_required("admin")
 def integrations():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     return render_template(
         "integrations.html",
         user=session.get("user"),
@@ -3887,6 +3892,8 @@ def reject_org(org_id: int):
 @login_required
 @role_required("admin")
 def org_user_approvals():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
     if not org_id:
         return jsonify({"error": "Organization not set"}), 400
@@ -3900,6 +3907,8 @@ def org_user_approvals():
 @login_required
 @role_required("admin")
 def approve_org_user(user_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
     if not org_id:
         return jsonify({"error": "Organization not set"}), 400
@@ -3916,6 +3925,8 @@ def approve_org_user(user_id: int):
 @login_required
 @role_required("admin")
 def reject_org_user(user_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
     if not org_id:
         return jsonify({"error": "Organization not set"}), 400
@@ -3933,6 +3944,8 @@ def reject_org_user(user_id: int):
 @role_required("admin")
 @reauth_required
 def settings():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     global FACILITY_CONFIG
     message = ""
     error = ""
@@ -3972,6 +3985,8 @@ def settings():
 @role_required("admin", "reviewer", "viewer")
 @reauth_required
 def reports_index():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     user_email = current_user_email()
     org_id = current_user_org_id()
     if not org_id:
@@ -4003,6 +4018,8 @@ def reports_index():
 @login_required
 @reauth_required
 def report_delete(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     if current_user_role() != "admin" and not is_global_admin():
         return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
@@ -4023,6 +4040,8 @@ def report_delete(report_id: int):
 @login_required
 @reauth_required
 def reports_delete_all():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     if current_user_role() != "admin" and not is_global_admin():
         return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
@@ -4042,6 +4061,8 @@ def reports_delete_all():
 @role_required("admin", "reviewer", "viewer")
 @reauth_required
 def report_detail(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     user_email = current_user_email()
     org_id = current_user_org_id()
     if not org_id:
@@ -4057,6 +4078,8 @@ def report_detail(report_id: int):
 @role_required("admin", "reviewer", "viewer")
 @reauth_required
 def report_view(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
     org_id = current_user_org_id()
     if not org_id:
         return jsonify({"error": "Organization not set"}), 400
