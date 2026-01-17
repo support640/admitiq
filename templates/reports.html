@@ -27,7 +27,7 @@
         <a class="status-pill text-decoration-none" href="/admin/users">Users</a>
         {% else %}
         <a class="status-pill text-decoration-none" href="/">Dashboard</a>
-        <a class="status-pill text-decoration-none" href="/reports">Reports</a>
+        <a class="status-pill text-decoration-none" href="/">Reports</a>
         {% if nav_role == "admin" %}
         <a class="status-pill text-decoration-none" href="/settings">Settings</a>
         <a class="status-pill text-decoration-none" href="/org/approvals">Approvals</a>
@@ -55,20 +55,22 @@
             <table class="table align-middle">
               <thead>
                 <tr>
-                  <th>ID</th>
-                  <th>Patient</th>
+                  <th>Time &amp; Date</th>
+                  <th>Patient name</th>
+                  <th>Hospital</th>
+                  <th>Payer source</th>
                   <th>Decision</th>
-                  <th>Created</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody>
                 {% for row in rows %}
                   <tr>
-                    <td class="fw-semibold">#{{ row.id }}</td>
-                    <td>{{ row.patient_name }}</td>
-                    <td class="text-capitalize">{{ row.final_decision }}</td>
                     <td>{{ row.created_at }}</td>
+                    <td class="fw-semibold">{{ row.patient_name }}</td>
+                    <td>{{ row.hospital }}</td>
+                    <td>{{ row.payer_source }}</td>
+                    <td class="text-capitalize">{{ row.final_decision }}</td>
                     <td>
                       <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
                       <a class="btn btn-link btn-sm" href="/reports/{{ row.id }}">JSON</a>

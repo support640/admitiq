@@ -1001,6 +1001,15 @@ def coerce_analysis_payload(data: dict) -> dict:
         "evidence_items": addr_evidence,
     }
 
+    hosp = data.get("referring_hospital", {}) or {}
+    hosp_evidence = normalize_evidence_items(hosp.get("evidence"))
+    v1["referring_hospital"] = {
+        "name": value_or_unknown(hosp.get("name")),
+        "name_evidence": evidence_for_field(hosp_evidence, "hospital", "facility"),
+        "evidence_quote": evidence_items_to_text(hosp_evidence),
+        "evidence_items": hosp_evidence,
+    }
+
     pay = data.get("payors", {}) or {}
     pay_primary_evidence = normalize_evidence_items(pay.get("primary_evidence"))
     pay_secondary_evidence = normalize_evidence_items(pay.get("secondary_evidence"))
@@ -1481,6 +1490,29 @@ ANALYSIS_SCHEMA_V2 = {
                     }
                 },
                 "required": ["status", "raw", "evidence"]
+            },
+
+            "referring_hospital": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["present", "unclear", "not_mentioned"]},
+                    "name": {"type": ["string", "null"]},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "page": {"type": ["integer", "null"], "minimum": 0},
+                                "source_field": {"type": "string"},
+                                "quote": {"type": "string"}
+                            },
+                            "required": ["page", "source_field", "quote"]
+                        }
+                    }
+                },
+                "required": ["status", "name", "evidence"]
             },
 
             "payors": {
@@ -2166,7 +2198,7 @@ ANALYSIS_SCHEMA_V2 = {
         "required": [
             "decision", "score_0_100", "one_sentence_summary", "confidence_0_1",
             "data_quality",
-            "patient_demographics", "medicare_qualifying_stay", "address", "payors", "primary_diagnosis", "secondary_diagnoses",
+            "patient_demographics", "medicare_qualifying_stay", "address", "referring_hospital", "payors", "primary_diagnosis", "secondary_diagnoses",
             "mental_status", "cognition", "social_risk", "oncology", "oxygen_dependency",
             "allergies", "diet", "polst_advance_directives", "tubes", "dialysis", "wound_management",
             "therapy_needs", "fall_risk", "dme", "recent_labs_summary", "recent_surgical_history",
@@ -3018,6 +3050,9 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "PAYERS (EXACT):\n"
             "- Copy payer names EXACTLY as written under coverage fields.\n"
             "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
+            "REFERRING HOSPITAL:\n"
+            "- Capture the hospital or facility where the patient is currently admitted or discharged from.\n"
+            "- Use the exact facility name as written in the packet.\n\n"
             "MEDICATIONS (DO NOT MISS):\n"
             "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
             "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
@@ -3163,6 +3198,29 @@ def stream_job(job_id: str):
 def index():
     if is_global_admin():
         return redirect(url_for("admin_org_requests"))
+    report_rows = []
+    org_id = current_user_org_id()
+    if org_id:
+        rows = fetch_reports_for_org(org_id)
+        for report in rows:
+            try:
+                payload = json.loads(report.report_json)
+            except json.JSONDecodeError:
+                payload = {}
+            demo = payload.get("patient_demographics") or {}
+            pay = payload.get("payors") or {}
+            hosp = payload.get("referring_hospital") or {}
+            source = pay.get("primary_source_field") or ""
+            payer = pay.get("primary") or ""
+            payer_display = f"{source}: {payer}".strip(": ") if source or payer else "unknown"
+            report_rows.append({
+                "id": report.id,
+                "created_at": datetime.fromtimestamp(report.created_at).strftime("%Y-%m-%d %H:%M"),
+                "patient_name": demo.get("name") or "unknown",
+                "hospital": hosp.get("name") or "unknown",
+                "payer_source": payer_display,
+                "final_decision": payload.get("final_decision") or "unknown",
+            })
     return render_template(
         "index.html",
         user=session.get("user"),
@@ -3171,6 +3229,7 @@ def index():
         section_layout=SECTION_LAYOUT,
         max_oxygen_lpm=max_oxygen_lpm(),
         high_cost_threshold=high_cost_threshold(),
+        report_rows=report_rows,
     )
 
 @app.route("/contact", methods=["GET", "POST"])
@@ -3306,6 +3365,9 @@ def analyze():
         "PAYERS (EXACT):\n"
         "- Copy payer names EXACTLY as written under coverage fields.\n"
         "- Use primary_source_field like 'Primary Visit Coverage' and secondary_source_field like 'Secondary Visit Coverage'.\n\n"
+        "REFERRING HOSPITAL:\n"
+        "- Capture the hospital or facility where the patient is currently admitted or discharged from.\n"
+        "- Use the exact facility name as written in the packet.\n\n"
         "MEDICATIONS (DO NOT MISS):\n"
         "- Extract ALL medications found anywhere in the packet (home meds, inpatient meds, discharge meds, infusion meds, specialty therapies).\n"
         "- For each: name, dose, route, frequency. If not stated, use 'unknown' rather than omitting.\n"
@@ -3988,32 +4050,7 @@ def settings():
 def reports_index():
     if is_global_admin():
         return jsonify({"error": "Insufficient permissions"}), 403
-    user_email = current_user_email()
-    org_id = current_user_org_id()
-    if not org_id:
-        return jsonify({"error": "Organization not set"}), 400
-    rows = fetch_reports_for_org(org_id)
-    report_rows = []
-    for report in rows:
-        try:
-            payload = json.loads(report.report_json)
-        except json.JSONDecodeError:
-            payload = {}
-        demo = payload.get("patient_demographics") or {}
-        report_rows.append({
-            "id": report.id,
-            "created_at": datetime.fromtimestamp(report.created_at).strftime("%Y-%m-%d %H:%M"),
-            "patient_name": demo.get("name") or "unknown",
-            "final_decision": payload.get("final_decision") or "unknown",
-            "final_score": payload.get("final_score_0_100"),
-        })
-    log_audit(user_email, "reports_list_view")
-    return render_template(
-        "reports.html",
-        rows=report_rows,
-        role=current_user_role(),
-        is_global_admin=is_global_admin(),
-    )
+    return redirect(url_for("index"))
 
 @app.post("/reports/<int:report_id>/delete")
 @login_required
