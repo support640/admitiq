@@ -797,6 +797,76 @@ def evidence_for_field(items: list[dict[str, Any]], *keys: str) -> list[dict[str
             matches.append(item)
     return matches if matches else items
 
+def normalize_match_text(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+def extract_pdf_text_pages(pdf_bytes: bytes) -> list[str]:
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes))
+    except Exception as exc:
+        app.logger.warning("Failed to read PDF for evidence mapping: %s", exc)
+        return []
+    pages = []
+    for page in reader.pages:
+        try:
+            pages.append(page.extract_text() or "")
+        except Exception:
+            pages.append("")
+    return pages
+
+def find_page_for_quote(quote: str, pages_norm: list[str]) -> int | None:
+    norm_quote = normalize_match_text(quote)
+    if not norm_quote or len(norm_quote) < 8:
+        return None
+    for idx, page_text in enumerate(pages_norm):
+        if norm_quote in page_text:
+            return idx + 1
+    words = norm_quote.split()
+    for window in (12, 10, 8, 6):
+        if len(words) < window:
+            continue
+        for i in range(0, len(words) - window + 1):
+            snippet = " ".join(words[i:i + window])
+            for idx, page_text in enumerate(pages_norm):
+                if snippet in page_text:
+                    return idx + 1
+    return None
+
+def apply_evidence_page_map(data: dict, pdf_bytes: bytes) -> None:
+    if not isinstance(data, dict):
+        return
+    pages = extract_pdf_text_pages(pdf_bytes)
+    if not pages:
+        return
+    pages_norm = [normalize_match_text(p) for p in pages]
+    cache: dict[str, int | None] = {}
+
+    def page_for_quote(quote: str) -> int | None:
+        norm = normalize_match_text(quote)
+        if not norm:
+            return None
+        if norm in cache:
+            return cache[norm]
+        page_num = find_page_for_quote(quote, pages_norm)
+        cache[norm] = page_num
+        return page_num
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            if "quote" in value and "page" in value:
+                quote = (value.get("quote") or "").strip()
+                if quote:
+                    page_num = page_for_quote(quote)
+                    if page_num is not None:
+                        value["page"] = page_num
+            for v in value.values():
+                visit(v)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(data)
+
 def coerce_meds_only_items(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         return []
@@ -3009,6 +3079,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
         remove_inactive_medications(data)
         add_missing_info_questions(data)
         apply_wound_rules(data)
+        apply_evidence_page_map(data, pdf_bytes)
 
         update_job(job_id, progress=75, message="Estimating medication costs")
         apply_med_cost_flags(data)
@@ -3295,6 +3366,7 @@ def analyze():
     remove_inactive_medications(data)
     add_missing_info_questions(data)
     apply_wound_rules(data)
+    apply_evidence_page_map(data, pdf_bytes)
 
     # Step 2: ChatGPT-based monthly cost estimate + deterministic >$3500 flag
     try:
