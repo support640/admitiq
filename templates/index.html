@@ -74,7 +74,7 @@
                     <td class="fw-semibold">{{ row.patient_name }}</td>
                     <td>{{ row.hospital }}</td>
                     <td>{{ row.payer_source }}</td>
-                    <td class="text-capitalize">{{ row.final_decision }}</td>
+                    <td>{{ row.final_decision|replace("_", " ")|title }}</td>
                     <td class="text-end">
                       <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
                     </td>

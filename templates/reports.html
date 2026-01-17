@@ -69,7 +69,7 @@
                     <td class="fw-semibold">{{ row.patient_name }}</td>
                     <td>{{ row.hospital }}</td>
                     <td>{{ row.payer_source }}</td>
-                    <td class="text-capitalize">{{ row.final_decision }}</td>
+                    <td>{{ row.final_decision|replace("_", " ")|title }}</td>
                     <td>
                       <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
                       <a class="btn btn-link btn-sm" href="/reports/{{ row.id }}">JSON</a>
