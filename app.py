@@ -646,6 +646,17 @@ def normalize_med_name(name: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
+def scrub_nonfinite(value: Any) -> Any:
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return None
+        return value
+    if isinstance(value, dict):
+        return {k: scrub_nonfinite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_nonfinite(v) for v in value]
+    return value
+
 def extract_dollar_amounts(text: str) -> list[float]:
     if not text:
         return []
@@ -2977,7 +2988,7 @@ def update_job(job_id: str, **updates: Any) -> None:
         if not job:
             return
         if "result" in updates:
-            updates["result_json"] = json.dumps(updates.pop("result"))
+            updates["result_json"] = json.dumps(scrub_nonfinite(updates.pop("result")))
         for key, value in updates.items():
             setattr(job, key, value)
         job.updated_at = now_ts
@@ -3467,7 +3478,7 @@ def analyze():
         "high_cost_threshold_monthly_usd": high_cost_threshold()
     })
 
-    return jsonify(data)
+    return jsonify(scrub_nonfinite(data))
 
 @app.post("/analyze_start")
 @login_required
@@ -4109,7 +4120,8 @@ def report_detail(report_id: int):
     if not report:
         return jsonify({"error": "Report not found"}), 404
     log_audit(user_email, "report_view_json", report_id=report_id)
-    return jsonify(json.loads(report.report_json))
+    payload = json.loads(report.report_json)
+    return jsonify(scrub_nonfinite(payload))
 
 @app.get("/reports/<int:report_id>/view")
 @login_required
