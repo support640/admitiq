@@ -48,6 +48,48 @@
   </header>
 
   {% if user %}
+  <section class="container app-shell mt-4">
+    <div class="card shadow-sm border-0">
+      <div class="card-body p-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <div class="h6 mb-0">Recent reports</div>
+        </div>
+        {% if report_rows %}
+          <div class="table-responsive">
+            <table class="table align-middle">
+              <thead>
+                <tr>
+                  <th>Time &amp; Date</th>
+                  <th>Patient name</th>
+                  <th>Hospital</th>
+                  <th>Payer source</th>
+                  <th>Decision</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in report_rows %}
+                  <tr>
+                    <td>{{ row.created_at }}</td>
+                    <td class="fw-semibold">{{ row.patient_name }}</td>
+                    <td>{{ row.hospital }}</td>
+                    <td>{{ row.payer_source }}</td>
+                    <td class="text-capitalize">{{ row.final_decision }}</td>
+                    <td class="text-end">
+                      <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <div class="text-muted">No reports yet. Upload a referral to get started.</div>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
   <main class="container app-shell">
     <div class="row g-4">
       <div class="col-12 col-lg-4">
@@ -111,48 +153,6 @@
       </div>
     </div>
   </main>
-
-  <section class="container app-shell mt-4">
-    <div class="card shadow-sm border-0">
-      <div class="card-body p-4">
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-          <div class="h6 mb-0">Recent reports</div>
-        </div>
-        {% if report_rows %}
-          <div class="table-responsive">
-            <table class="table align-middle">
-              <thead>
-                <tr>
-                  <th>Time &amp; Date</th>
-                  <th>Patient name</th>
-                  <th>Hospital</th>
-                  <th>Payer source</th>
-                  <th>Decision</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for row in report_rows %}
-                  <tr>
-                    <td>{{ row.created_at }}</td>
-                    <td class="fw-semibold">{{ row.patient_name }}</td>
-                    <td>{{ row.hospital }}</td>
-                    <td>{{ row.payer_source }}</td>
-                    <td class="text-capitalize">{{ row.final_decision }}</td>
-                    <td class="text-end">
-                      <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
-                    </td>
-                  </tr>
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-        {% else %}
-          <div class="text-muted">No reports yet. Upload a referral to get started.</div>
-        {% endif %}
-      </div>
-    </div>
-  </section>
   {% else %}
   <section class="marketing-hero">
     <div class="container hero-grid">
