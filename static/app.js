@@ -130,6 +130,62 @@ function esc(s) {
     .replaceAll(">","&gt;");
 }
 
+function escAttr(s) {
+  return esc(s).replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+function normalizeEvidenceItems(items) {
+  if (!items) return [];
+  if (Array.isArray(items)) return items.filter(Boolean);
+  if (typeof items === "string") {
+    return [{ page: null, source_field: "", quote: items }];
+  }
+  return [];
+}
+
+function evidenceLine(item) {
+  const quote = (item?.quote ?? "").toString().trim();
+  const source = (item?.source_field ?? "").toString().trim();
+  const page = item?.page;
+  const bits = [];
+  if (source) bits.push(source);
+  if (page !== null && page !== undefined && page !== "") bits.push(`p${page}`);
+  const prefix = bits.length ? `${bits.join(" ")}: ` : "";
+  return `${prefix}${quote}`.trim();
+}
+
+function evidenceText(items) {
+  const normalized = normalizeEvidenceItems(items);
+  const lines = normalized
+    .map(item => (item?.quote ?? "").toString().trim())
+    .filter(Boolean);
+  return lines.length ? lines.join(" | ") : "unknown";
+}
+
+function evidenceTitle(items) {
+  const normalized = normalizeEvidenceItems(items);
+  if (!normalized.length) return "Evidence: unknown";
+  const lines = normalized.map(evidenceLine).filter(Boolean);
+  const sliced = lines.slice(0, 4);
+  const suffix = lines.length > 4 ? "\n…" : "";
+  return `Evidence:\n${sliced.join("\n")}${suffix}`;
+}
+
+function evidencePage(items) {
+  const normalized = normalizeEvidenceItems(items);
+  const first = normalized.find(item => item?.page !== null && item?.page !== undefined && item?.page !== "");
+  if (!first) return null;
+  const num = Number(first.page);
+  return Number.isFinite(num) ? num : null;
+}
+
+function evidenceAttrs(items) {
+  const title = evidenceTitle(items);
+  const text = evidenceText(items);
+  const page = evidencePage(items);
+  const pageAttr = page !== null ? ` data-page="${page}"` : "";
+  return `title="${escAttr(title)}" data-evidence="${escAttr(text)}"${pageAttr}`;
+}
 function decisionBadge(decision) {
   const map = { accept: "text-bg-success", needs_review: "text-bg-warning", decline: "text-bg-danger" };
   return `<span class="badge rounded-pill ${map[decision] || "text-bg-secondary"}">${esc(decision)}</span>`;
@@ -147,42 +203,58 @@ function riskLevelToColor(level) {
   return "secondary";
 }
 
-function evidenceBox(text) {
-  if (!text) return "";
+function evidenceBox(items) {
+  const normalized = normalizeEvidenceItems(items);
   return `
     <details class="evidence mt-2">
       <summary class="evidence-label">Evidence</summary>
-      <div>${esc(text)}</div>
+      <div>
+        ${normalized.length ? normalized.map(item => `<div>${esc(evidenceLine(item))}</div>`).join("") : `<div class="text-muted">unknown</div>`}
+      </div>
     </details>
   `;
 }
 
-function kvRow(label, value) {
+function kvRow(label, value, evidenceItems) {
+  const valueText = (value ?? "").toString();
   return `
     <div class="d-flex justify-content-between gap-3 py-2 border-bottom">
       <div class="text-muted">${esc(label)}</div>
-      <div class="text-end fw-semibold">${esc(value)}</div>
+      <div class="text-end fw-semibold">
+        <button class="evidence-link" type="button" ${evidenceAttrs(evidenceItems)}>${esc(valueText)}</button>
+      </div>
     </div>
   `;
 }
 
-function listItems(arr) {
+function listItems(arr, evidenceItems) {
   if (!arr || !arr.length) return `<div class="text-muted">None.</div>`;
-  return `<ul class="mb-0">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  const attrs = evidenceAttrs(evidenceItems);
+  return `<ul class="mb-0">${arr.map(x => {
+    const text = (x ?? "").toString();
+    return `<li><button class="evidence-link" type="button" ${attrs}>${esc(text)}</button></li>`;
+  }).join("")}</ul>`;
 }
 
-function listItemsWithFlags(arr) {
+function listItemsWithFlags(arr, evidenceItems) {
   if (!arr || !arr.length) return `<div class="text-muted">None.</div>`;
+  const attrs = evidenceAttrs(evidenceItems);
   return `
     <ul class="mb-0">
       ${arr.map(item => {
         const text = (item || "").toString();
         const low = text.toLowerCase();
         const isFlag = ["oxygen", "chemo", "radiation", "fall", "medicaid", "aps", "homeless"].some(k => low.includes(k));
-        return `<li class="${isFlag ? "risk-flag" : ""}">${esc(text)}</li>`;
+        return `<li class="${isFlag ? "risk-flag" : ""}"><button class="evidence-link" type="button" ${attrs}>${esc(text)}</button></li>`;
       }).join("")}
     </ul>
   `;
+}
+
+function pickEvidence(fieldEvidence, fallbackEvidence) {
+  const primary = normalizeEvidenceItems(fieldEvidence);
+  if (primary.length) return primary;
+  return normalizeEvidenceItems(fallbackEvidence);
 }
 
 function isUnknown(value) {
@@ -278,16 +350,18 @@ function renderHighCostMeds(data) {
         <tbody>
           ${high.map(m => `
             <tr>
-              <td class="fw-semibold">${esc(m.name)}</td>
-              <td>${esc(m.dose)}</td>
-              <td>${esc(m.route)}</td>
-              <td>${esc(m.frequency)}</td>
+              <td class="fw-semibold">
+                <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(m.name_evidence, m.evidence_items || m.evidence_quote))}>${esc(m.name)}</button>
+              </td>
+              <td><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(m.dose_evidence, m.evidence_items || m.evidence_quote))}>${esc(m.dose)}</button></td>
+              <td><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(m.route_evidence, m.evidence_items || m.evidence_quote))}>${esc(m.route)}</button></td>
+              <td><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(m.frequency_evidence, m.evidence_items || m.evidence_quote))}>${esc(m.frequency)}</button></td>
               <td>${pill("HIGH", "danger")}</td>
             </tr>
             <tr>
               <td colspan="5" class="pt-0">
-                ${m.notes ? `<div class="text-muted small">${esc(m.notes)}</div>` : ""}
-                ${evidenceBox(m.evidence_quote)}
+                ${m.notes ? `<div class="text-muted small"><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(m.notes_evidence, m.evidence_items || m.evidence_quote))}>${esc(m.notes)}</button></div>` : ""}
+                ${evidenceBox(m.evidence_items || m.evidence_quote)}
               </td>
             </tr>
           `).join("")}
@@ -310,7 +384,7 @@ function renderIvMeds(items) {
         const freqText = freq.toString().trim();
         const freqFormatted = freqText ? (freqText[0].toLowerCase() === "q" ? freqText : `Q${freqText}`) : "unknown";
         const line = `${name} ${freqFormatted} for ${days} days`;
-        return `<li>${esc(line)}${evidenceBox(m.evidence_quote)}</li>`;
+        return `<li><button class="evidence-link" type="button" ${evidenceAttrs(m.evidence_items || m.evidence_quote)}>${esc(line)}</button>${evidenceBox(m.evidence_items || m.evidence_quote)}</li>`;
       }).join("")}
     </ul>
   `;
@@ -411,7 +485,7 @@ function renderResult(data) {
         ${redFlags.length ? `
           <div class="mt-3">
             <div class="text-muted small mb-1">Red flags</div>
-            ${listItemsWithFlags(redFlags)}
+            ${listItemsWithFlags(redFlags, [])}
           </div>` : ""
         }
 
@@ -438,47 +512,51 @@ function renderResult(data) {
     <div class="card shadow-sm border-0 mb-3">
       <div class="card-body p-4">
         <div class="h6 mb-3">Snapshot</div>
-        ${kvRow("Name", nameLine)}
-        ${kvRow("Medicare qualifying stay", qualifyingLine)}
-        ${qualifyingStay.notes ? `<div class="text-muted small">${esc(qualifyingStay.notes)}</div>` : ""}
-        ${evidenceBox(qualifyingStay.evidence_quote)}
-        ${kvRow("Age", (demo.age ?? "unknown"))}
-        ${kvRow("Height", demo.height || "unknown")}
-        ${kvRow("Weight", demo.weight || "unknown")}
-        ${kvRow("Mental status", mental.summary || "unknown")}
-        <div class="mt-2">${evidenceBox(demo.evidence_quote)}</div>
+        ${kvRow("Name", nameLine, pickEvidence(demo.name_evidence, demo.evidence_items || demo.evidence_quote))}
+        ${kvRow("Medicare qualifying stay", qualifyingLine, pickEvidence(qualifyingStay.qualifying_stay_evidence, qualifyingStay.evidence_items || qualifyingStay.evidence_quote))}
+        ${qualifyingStay.notes ? `<div class="text-muted small"><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(qualifyingStay.notes_evidence, qualifyingStay.evidence_items || qualifyingStay.evidence_quote))}>${esc(qualifyingStay.notes)}</button></div>` : ""}
+        ${evidenceBox(qualifyingStay.evidence_items || qualifyingStay.evidence_quote)}
+        ${kvRow("Age", (demo.age ?? "unknown"), pickEvidence(demo.age_evidence, demo.evidence_items || demo.evidence_quote))}
+        ${kvRow("Height", demo.height || "unknown", pickEvidence(demo.height_evidence, demo.evidence_items || demo.evidence_quote))}
+        ${kvRow("Weight", demo.weight || "unknown", pickEvidence(demo.weight_evidence, demo.evidence_items || demo.evidence_quote))}
+        ${kvRow("Mental status", mental.summary || "unknown", pickEvidence(mental.summary_evidence, mental.evidence_items || mental.evidence_quote))}
+        <div class="mt-2">${evidenceBox(demo.evidence_items || demo.evidence_quote)}</div>
 
         <div class="mt-3">
           <div class="text-muted small">Address (distance check later)</div>
-          <div class="fw-semibold">${esc(addr.raw || "unknown")}</div>
-          ${evidenceBox(addr.evidence_quote)}
+          <div class="fw-semibold">
+            <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(addr.raw_evidence, addr.evidence_items || addr.evidence_quote))}>${esc(addr.raw || "unknown")}</button>
+          </div>
+          ${evidenceBox(addr.evidence_items || addr.evidence_quote)}
         </div>
 
         <div class="mt-3">
           <div class="h6 mb-2">Payors (exact)</div>
-          ${kvRow(`Primary (${pay.primary_source_field || "source"})`, pay.primary || "unknown")}
-          ${evidenceBox(pay.primary_evidence_quote)}
-          ${kvRow(`Secondary (${pay.secondary_source_field || "source"})`, pay.secondary || "unknown")}
-          ${evidenceBox(pay.secondary_evidence_quote)}
+          ${kvRow(`Primary (${pay.primary_source_field || "source"})`, pay.primary || "unknown", pickEvidence(pay.primary_evidence, pay.primary_evidence_quote))}
+          ${evidenceBox(pay.primary_evidence || pay.primary_evidence_quote)}
+          ${kvRow(`Secondary (${pay.secondary_source_field || "source"})`, pay.secondary || "unknown", pickEvidence(pay.secondary_evidence, pay.secondary_evidence_quote))}
+          ${evidenceBox(pay.secondary_evidence || pay.secondary_evidence_quote)}
         </div>
 
         <div class="mt-3">
           <div class="text-muted small">Primary Diagnosis (current hospitalization)</div>
-          <div class="fw-semibold">${esc(pdx.diagnosis || "unknown")}</div>
-          ${evidenceBox(pdx.evidence_quote)}
+          <div class="fw-semibold">
+            <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(pdx.diagnosis_evidence, pdx.evidence_items || pdx.evidence_quote))}>${esc(pdx.diagnosis || "unknown")}</button>
+          </div>
+          ${evidenceBox(pdx.evidence_items || pdx.evidence_quote)}
         </div>
 
         <div class="mt-3">
           <div class="text-muted small">Secondary diagnoses</div>
-          ${listItems(sdx.items || [])}
-          ${evidenceBox(sdx.evidence_quote)}
+          ${listItems(sdx.items || [], pickEvidence(sdx.items_evidence, sdx.evidence_items || sdx.evidence_quote))}
+          ${evidenceBox(sdx.evidence_items || sdx.evidence_quote)}
         </div>
 
         ${missingCriticalBox}
 
         <div class="mt-3">
           <div class="h6 mb-2">Recommended next steps</div>
-          ${listItems(data.recommended_next_steps || [])}
+          ${listItems(data.recommended_next_steps || [], [])}
         </div>
       </div>
     </div>
@@ -490,13 +568,16 @@ function renderResult(data) {
         <div class="h6 mb-3">Details</div>
         <div class="accordion" id="detailsAcc">
           ${accordionItem("acc_fall", "Fall risk", `
-              ${kvRow("Status", fall.status || "unknown")}
-              ${kvRow("Assist/device", fall.assist_device || "unknown")}
-              ${kvRow("Falls last 3 months", fall.recent_falls_last_3_months || "unknown")}
-              ${kvRow("Injury from fall", fall.injury_from_fall || "unknown")}
-              <div class="mt-2"><div class="text-muted small">Details</div><div>${esc(fall.details || "unknown")}</div></div>
-              <div class="mt-2"><div class="text-muted small">Implied fall evidence</div>${listItems(fall.implied_fall_evidence || [])}</div>
-              ${evidenceBox(fall.evidence_quote)}
+              ${kvRow("Status", fall.status || "unknown", pickEvidence(fall.status_evidence, fall.evidence_items || fall.evidence_quote))}
+              ${kvRow("Assist/device", fall.assist_device || "unknown", pickEvidence(fall.assist_device_evidence, fall.evidence_items || fall.evidence_quote))}
+              ${kvRow("Falls last 3 months", fall.recent_falls_last_3_months || "unknown", pickEvidence(fall.recent_falls_last_3_months_evidence, fall.evidence_items || fall.evidence_quote))}
+              ${kvRow("Injury from fall", fall.injury_from_fall || "unknown", pickEvidence(fall.injury_from_fall_evidence, fall.evidence_items || fall.evidence_quote))}
+              <div class="mt-2">
+                <div class="text-muted small">Details</div>
+                <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(fall.details_evidence, fall.evidence_items || fall.evidence_quote))}>${esc(fall.details || "unknown")}</button>
+              </div>
+              <div class="mt-2"><div class="text-muted small">Implied fall evidence</div>${listItems(fall.implied_fall_evidence || [], pickEvidence(fall.implied_fall_evidence_items, fall.evidence_items || fall.evidence_quote))}</div>
+              ${evidenceBox(fall.evidence_items || fall.evidence_quote)}
           `, true)}
           ${accordionItem("acc_meds", `High-cost medications (>$ threshold/month) ${highCostCount ? `<span class="badge text-bg-danger ms-2">${highCostCount}</span>` : ""}`, `
               <div class="alert alert-info small">
@@ -508,99 +589,102 @@ function renderResult(data) {
               ${renderIvMeds(ivMeds)}
           `)}
           ${accordionItem("acc_cog", "Cognition / Decision-making", `
-              ${kvRow("A&O x", cog.ao_x || "unknown")}
-              ${kvRow("Capacity concerns", cog.capacity_concerns || "unknown")}
-              ${kvRow("DPOA present", cog.dpoa_present || "unknown")}
-              ${kvRow("Decision maker", cog.decision_maker || "unknown")}
-              ${evidenceBox(cog.evidence_quote)}
+              ${kvRow("A&O x", cog.ao_x || "unknown", pickEvidence(cog.ao_x_evidence, cog.evidence_items || cog.evidence_quote))}
+              ${kvRow("Capacity concerns", cog.capacity_concerns || "unknown", pickEvidence(cog.capacity_concerns_evidence, cog.evidence_items || cog.evidence_quote))}
+              ${kvRow("DPOA present", cog.dpoa_present || "unknown", pickEvidence(cog.dpoa_present_evidence, cog.evidence_items || cog.evidence_quote))}
+              ${kvRow("Decision maker", cog.decision_maker || "unknown", pickEvidence(cog.decision_maker_evidence, cog.evidence_items || cog.evidence_quote))}
+              ${evidenceBox(cog.evidence_items || cog.evidence_quote)}
           `)}
           ${accordionItem("acc_oxy", "Oxygen / CPAP / BiPAP", `
-              ${kvRow("Uses oxygen", oxy.uses_oxygen || "unknown")}
-              ${kvRow("Liters/min", oxy.liters_per_min || "unknown")}
-              ${kvRow("Delivery method", oxy.delivery_method || "unknown")}
-              ${kvRow("CPAP/BiPAP", oxy.cpap_or_bipap || "unknown")}
-              ${evidenceBox(oxy.evidence_quote)}
+              ${kvRow("Uses oxygen", oxy.uses_oxygen || "unknown", pickEvidence(oxy.uses_oxygen_evidence, oxy.evidence_items || oxy.evidence_quote))}
+              ${kvRow("Liters/min", oxy.liters_per_min || "unknown", pickEvidence(oxy.liters_per_min_evidence, oxy.evidence_items || oxy.evidence_quote))}
+              ${kvRow("Delivery method", oxy.delivery_method || "unknown", pickEvidence(oxy.delivery_method_evidence, oxy.evidence_items || oxy.evidence_quote))}
+              ${kvRow("CPAP/BiPAP", oxy.cpap_or_bipap || "unknown", pickEvidence(oxy.cpap_or_bipap_evidence, oxy.evidence_items || oxy.evidence_quote))}
+              ${evidenceBox(oxy.evidence_items || oxy.evidence_quote)}
           `)}
           ${accordionItem("acc_therapy", "Therapy (PT / OT / ST)", `
-              <div class="mb-2"><div class="text-muted small">Reason for SNF</div><div class="fw-semibold">${esc(therapy.reason_for_snf || "unknown")}</div></div>
-              ${kvRow("Participation", therapy.participation || "unknown")}
-              <div class="mt-2"><div class="text-muted small">PT</div><div>${esc(therapy.pt || "unknown")}</div></div>
-              ${kvRow("PT function level", therapy.pt_function_level || "unknown")}
-              <div class="mt-2"><div class="text-muted small">OT</div><div>${esc(therapy.ot || "unknown")}</div></div>
-              ${kvRow("OT function level", therapy.ot_function_level || "unknown")}
-              <div class="mt-2"><div class="text-muted small">ST</div><div>${esc(therapy.st || "unknown")}</div></div>
-              ${kvRow("ST function level", therapy.st_function_level || "unknown")}
-              ${evidenceBox(therapy.evidence_quote)}
+              <div class="mb-2">
+                <div class="text-muted small">Reason for SNF</div>
+                <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(therapy.reason_for_snf_evidence, therapy.evidence_items || therapy.evidence_quote))}>${esc(therapy.reason_for_snf || "unknown")}</button>
+              </div>
+              ${kvRow("Participation", therapy.participation || "unknown", pickEvidence(therapy.participation_evidence, therapy.evidence_items || therapy.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">PT</div><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(therapy.pt_evidence, therapy.evidence_items || therapy.evidence_quote))}>${esc(therapy.pt || "unknown")}</button></div>
+              ${kvRow("PT function level", therapy.pt_function_level || "unknown", pickEvidence(therapy.pt_function_level_evidence, therapy.evidence_items || therapy.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">OT</div><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(therapy.ot_evidence, therapy.evidence_items || therapy.evidence_quote))}>${esc(therapy.ot || "unknown")}</button></div>
+              ${kvRow("OT function level", therapy.ot_function_level || "unknown", pickEvidence(therapy.ot_function_level_evidence, therapy.evidence_items || therapy.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">ST</div><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(therapy.st_evidence, therapy.evidence_items || therapy.evidence_quote))}>${esc(therapy.st || "unknown")}</button></div>
+              ${kvRow("ST function level", therapy.st_function_level || "unknown", pickEvidence(therapy.st_function_level_evidence, therapy.evidence_items || therapy.evidence_quote))}
+              ${evidenceBox(therapy.evidence_items || therapy.evidence_quote)}
           `)}
           ${accordionItem("acc_tubes", "Tubes (NG/OG/G)", `
-              ${kvRow("NG-tube", tubes.ng_tube || "unknown")}
-              ${kvRow("OG-tube", tubes.og_tube || "unknown")}
-              ${kvRow("G-tube", tubes.g_tube || "unknown")}
-              <div class="mt-2"><div class="text-muted small">Other devices</div><div>${esc(tubes.other_devices || "unknown")}</div></div>
-              ${evidenceBox(tubes.evidence_quote)}
+              ${kvRow("NG-tube", tubes.ng_tube || "unknown", pickEvidence(tubes.ng_tube_evidence, tubes.evidence_items || tubes.evidence_quote))}
+              ${kvRow("OG-tube", tubes.og_tube || "unknown", pickEvidence(tubes.og_tube_evidence, tubes.evidence_items || tubes.evidence_quote))}
+              ${kvRow("G-tube", tubes.g_tube || "unknown", pickEvidence(tubes.g_tube_evidence, tubes.evidence_items || tubes.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">Other devices</div><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(tubes.other_devices_evidence, tubes.evidence_items || tubes.evidence_quote))}>${esc(tubes.other_devices || "unknown")}</button></div>
+              ${evidenceBox(tubes.evidence_items || tubes.evidence_quote)}
           `)}
           ${accordionItem("acc_dialysis", "Dialysis", `
-              ${kvRow("Requires dialysis", dialysis.requires_dialysis || "unknown")}
-              ${kvRow("Type", dialysis.dialysis_type || "unknown")}
-              ${kvRow("Frequency", dialysis.frequency || "unknown")}
-              <div class="mt-2"><div class="text-muted small">Access site</div>${listItems(dialysis.access_site || [])}</div>
-              ${kvRow("Location", dialysis.dialysis_location || "unknown")}
-              ${kvRow("Transport required", dialysis.transport_required || "unknown")}
-              <div class="mt-2"><div class="text-muted small">Special considerations</div><div>${esc(dialysis.special_considerations || "unknown")}</div></div>
-              ${evidenceBox(dialysis.evidence_quote)}
+              ${kvRow("Requires dialysis", dialysis.requires_dialysis || "unknown", pickEvidence(dialysis.requires_dialysis_evidence, dialysis.evidence_items || dialysis.evidence_quote))}
+              ${kvRow("Type", dialysis.dialysis_type || "unknown", pickEvidence(dialysis.dialysis_type_evidence, dialysis.evidence_items || dialysis.evidence_quote))}
+              ${kvRow("Frequency", dialysis.frequency || "unknown", pickEvidence(dialysis.frequency_evidence, dialysis.evidence_items || dialysis.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">Access site</div>${listItems(dialysis.access_site || [], pickEvidence(dialysis.access_site_evidence, dialysis.evidence_items || dialysis.evidence_quote))}</div>
+              ${kvRow("Location", dialysis.dialysis_location || "unknown", pickEvidence(dialysis.dialysis_location_evidence, dialysis.evidence_items || dialysis.evidence_quote))}
+              ${kvRow("Transport required", dialysis.transport_required || "unknown", pickEvidence(dialysis.transport_required_evidence, dialysis.evidence_items || dialysis.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">Special considerations</div><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(dialysis.special_considerations_evidence, dialysis.evidence_items || dialysis.evidence_quote))}>${esc(dialysis.special_considerations || "unknown")}</button></div>
+              ${evidenceBox(dialysis.evidence_items || dialysis.evidence_quote)}
           `)}
           ${accordionItem("acc_wounds", "Wound management", `
-              ${kvRow("Active wounds", wound.has_active_wounds || "unknown")}
-              ${kvRow("Pressure ulcer", wound.pressure_ulcer || "unknown")}
-              ${kvRow("Pressure ulcer stage", wound.pressure_ulcer_stage || "unknown")}
-              ${kvRow("Stage 2 count", (wound.pressure_ulcer_stage2_count ?? "unknown"))}
-              <div class="mt-2"><div class="text-muted small">Other wound types</div>${listItems(wound.other_wound_types || [])}</div>
-              ${kvRow("LAL recommended", wound.lal_recommended || "unknown")}
-              ${evidenceBox(wound.evidence_quote)}
+              ${kvRow("Active wounds", wound.has_active_wounds || "unknown", pickEvidence(wound.has_active_wounds_evidence, wound.evidence_items || wound.evidence_quote))}
+              ${kvRow("Pressure ulcer", wound.pressure_ulcer || "unknown", pickEvidence(wound.pressure_ulcer_evidence, wound.evidence_items || wound.evidence_quote))}
+              ${kvRow("Pressure ulcer stage", wound.pressure_ulcer_stage || "unknown", pickEvidence(wound.pressure_ulcer_stage_evidence, wound.evidence_items || wound.evidence_quote))}
+              ${kvRow("Stage 2 count", (wound.pressure_ulcer_stage2_count ?? "unknown"), pickEvidence(wound.pressure_ulcer_stage2_count_evidence, wound.evidence_items || wound.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">Other wound types</div>${listItems(wound.other_wound_types || [], pickEvidence(wound.other_wound_types_evidence, wound.evidence_items || wound.evidence_quote))}</div>
+              ${kvRow("LAL recommended", wound.lal_recommended || "unknown", pickEvidence(wound.lal_recommended_evidence, wound.evidence_items || wound.evidence_quote))}
+              ${evidenceBox(wound.evidence_items || wound.evidence_quote)}
           `)}
           ${accordionItem("acc_social", "Social / Psychosocial risk", `
-              ${kvRow("Homelessness", social.homelessness || "unknown")}
-              ${kvRow("Hoarding", social.hoarding || "unknown")}
-              ${kvRow("APS open case", social.aps_open_case || "unknown")}
-              ${kvRow("Caregiver support", social.caregiver_support || "unknown")}
-              ${kvRow("Home safety concerns", social.home_safety_concerns || "unknown")}
-              <div class="mt-2"><div class="text-muted small">Notes</div><div>${esc(social.psychosocial_notes || "unknown")}</div></div>
-              ${evidenceBox(social.evidence_quote)}
+              ${kvRow("Homelessness", social.homelessness || "unknown", pickEvidence(social.homelessness_evidence, social.evidence_items || social.evidence_quote))}
+              ${kvRow("Hoarding", social.hoarding || "unknown", pickEvidence(social.hoarding_evidence, social.evidence_items || social.evidence_quote))}
+              ${kvRow("APS open case", social.aps_open_case || "unknown", pickEvidence(social.aps_open_case_evidence, social.evidence_items || social.evidence_quote))}
+              ${kvRow("Caregiver support", social.caregiver_support || "unknown", pickEvidence(social.caregiver_support_evidence, social.evidence_items || social.evidence_quote))}
+              ${kvRow("Home safety concerns", social.home_safety_concerns || "unknown", pickEvidence(social.home_safety_concerns_evidence, social.evidence_items || social.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">Notes</div><button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(social.psychosocial_notes_evidence, social.evidence_items || social.evidence_quote))}>${esc(social.psychosocial_notes || "unknown")}</button></div>
+              ${evidenceBox(social.evidence_items || social.evidence_quote)}
           `)}
           ${accordionItem("acc_diet", "Diet / Texture", `
-              ${kvRow("Diet", diet.diet_order || "unknown")}
-              ${kvRow("Texture", diet.texture_or_consistency || "unknown")}
-              ${kvRow("Feeding assistance", diet.feeding_assistance || "unknown")}
-              ${evidenceBox(diet.evidence_quote)}
+              ${kvRow("Diet", diet.diet_order || "unknown", pickEvidence(diet.diet_order_evidence, diet.evidence_items || diet.evidence_quote))}
+              ${kvRow("Texture", diet.texture_or_consistency || "unknown", pickEvidence(diet.texture_or_consistency_evidence, diet.evidence_items || diet.evidence_quote))}
+              ${kvRow("Feeding assistance", diet.feeding_assistance || "unknown", pickEvidence(diet.feeding_assistance_evidence, diet.evidence_items || diet.evidence_quote))}
+              ${evidenceBox(diet.evidence_items || diet.evidence_quote)}
           `)}
           ${accordionItem("acc_onc", "Oncology", `
-              ${kvRow("History of cancer", onc.history_of_cancer || "unknown")}
-              ${kvRow("Active chemo", onc.active_chemo || "unknown")}
-              ${kvRow("Active radiation", onc.active_radiation || "unknown")}
-              <div class="mt-2"><div class="text-muted small">Oncology meds</div>${listItems(onc.oncology_meds || [])}</div>
-              ${evidenceBox(onc.evidence_quote)}
+              ${kvRow("History of cancer", onc.history_of_cancer || "unknown", pickEvidence(onc.history_of_cancer_evidence, onc.evidence_items || onc.evidence_quote))}
+              ${kvRow("Active chemo", onc.active_chemo || "unknown", pickEvidence(onc.active_chemo_evidence, onc.evidence_items || onc.evidence_quote))}
+              ${kvRow("Active radiation", onc.active_radiation || "unknown", pickEvidence(onc.active_radiation_evidence, onc.evidence_items || onc.evidence_quote))}
+              <div class="mt-2"><div class="text-muted small">Oncology meds</div>${listItems(onc.oncology_meds || [], pickEvidence(onc.oncology_meds_evidence, onc.evidence_items || onc.evidence_quote))}</div>
+              ${evidenceBox(onc.evidence_items || onc.evidence_quote)}
           `)}
           ${accordionItem("acc_surg", "Recent surgical history", `
-              <div>${esc(surg.summary || "unknown")}</div>
-              ${evidenceBox(surg.evidence_quote)}
+              <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(surg.summary_evidence, surg.evidence_items || surg.evidence_quote))}>${esc(surg.summary || "unknown")}</button>
+              ${evidenceBox(surg.evidence_items || surg.evidence_quote)}
           `)}
           ${accordionItem("acc_dme", "DME", `
-              <div class="mb-2"><div class="text-muted small">Current DME</div>${listItems(dme.current_dme || [])}</div>
-              <div class="mb-2"><div class="text-muted small">Needs DME at SNF</div>${listItems(dme.needs_dme_at_snf || [])}</div>
-              ${evidenceBox(dme.evidence_quote)}
+              <div class="mb-2"><div class="text-muted small">Current DME</div>${listItems(dme.current_dme || [], pickEvidence(dme.current_dme_evidence, dme.evidence_items || dme.evidence_quote))}</div>
+              <div class="mb-2"><div class="text-muted small">Needs DME at SNF</div>${listItems(dme.needs_dme_at_snf || [], pickEvidence(dme.needs_dme_at_snf_evidence, dme.evidence_items || dme.evidence_quote))}</div>
+              ${evidenceBox(dme.evidence_items || dme.evidence_quote)}
           `)}
           ${accordionItem("acc_polst", "POLST / Code status", `
-              ${kvRow("Code status", polst.code_status || "unknown")}
-              ${kvRow("POLST present", polst.polst_present || "unknown")}
-              ${kvRow("Advance directive", polst.advance_directive || "unknown")}
-              ${kvRow("Healthcare decision maker", polst.healthcare_decision_maker || "unknown")}
-              ${evidenceBox(polst.evidence_quote)}
+              ${kvRow("Code status", polst.code_status || "unknown", pickEvidence(polst.code_status_evidence, polst.evidence_items || polst.evidence_quote))}
+              ${kvRow("POLST present", polst.polst_present || "unknown", pickEvidence(polst.polst_present_evidence, polst.evidence_items || polst.evidence_quote))}
+              ${kvRow("Advance directive", polst.advance_directive || "unknown", pickEvidence(polst.advance_directive_evidence, polst.evidence_items || polst.evidence_quote))}
+              ${kvRow("Healthcare decision maker", polst.healthcare_decision_maker || "unknown", pickEvidence(polst.healthcare_decision_maker_evidence, polst.evidence_items || polst.evidence_quote))}
+              ${evidenceBox(polst.evidence_items || polst.evidence_quote)}
           `)}
           ${accordionItem("acc_labs", "Recent labs (contextual)", `
-              <div>${esc(labs.summary || "unknown")}</div>
-              ${evidenceBox(labs.evidence_quote)}
+              <button class="evidence-link" type="button" ${evidenceAttrs(pickEvidence(labs.summary_evidence, labs.evidence_items || labs.evidence_quote))}>${esc(labs.summary || "unknown")}</button>
+              ${evidenceBox(labs.evidence_items || labs.evidence_quote)}
           `)}
-          ${accordionItem("acc_missing", "Missing info questions", listItems(data.missing_info_questions || []))}
+          ${accordionItem("acc_missing", "Missing info questions", listItems(data.missing_info_questions || [], []))}
         </div>
       </div>
     </div>

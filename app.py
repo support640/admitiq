@@ -731,13 +731,40 @@ def normalize_risk(value: Any, default: str = "low") -> str:
         return val
     return default
 
-def evidence_list_to_quote(evidence: Any) -> str:
+def normalize_evidence_items(evidence: Any) -> list[dict[str, Any]]:
     if not isinstance(evidence, list) or not evidence:
-        return "unknown"
-    parts = []
+        return []
+    items = []
     for item in evidence:
         if not isinstance(item, dict):
             continue
+        quote = (item.get("quote") or "").strip()
+        if not quote:
+            continue
+        source = (item.get("source_field") or "").strip()
+        page_raw = item.get("page")
+        page = None
+        if isinstance(page_raw, int):
+            page = page_raw if page_raw >= 0 else None
+        else:
+            try:
+                if page_raw is not None and str(page_raw).strip() != "":
+                    parsed = int(page_raw)
+                    page = parsed if parsed >= 0 else None
+            except (TypeError, ValueError):
+                page = None
+        items.append({
+            "page": page,
+            "source_field": source,
+            "quote": quote,
+        })
+    return items
+
+def evidence_items_to_text(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return "unknown"
+    parts = []
+    for item in items:
         quote = (item.get("quote") or "").strip()
         if not quote:
             continue
@@ -754,6 +781,21 @@ def evidence_list_to_quote(evidence: Any) -> str:
         else:
             parts.append(quote)
     return " | ".join(parts) if parts else "unknown"
+
+def evidence_list_to_quote(evidence: Any) -> str:
+    return evidence_items_to_text(normalize_evidence_items(evidence))
+
+def evidence_for_field(items: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
+    if not items:
+        return []
+    if not keys:
+        return items
+    matches = []
+    for item in items:
+        source = norm_str(item.get("source_field", ""))
+        if any(k in source for k in keys):
+            matches.append(item)
+    return matches if matches else items
 
 def coerce_meds_only_items(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
@@ -836,93 +878,149 @@ def coerce_analysis_payload(data: dict) -> dict:
         return data
 
     v1 = dict(data)
+    pdx_evidence = normalize_evidence_items(pdx.get("evidence"))
     v1["patient_demographics"] = {
         "name": value_or_unknown(pdx.get("name")),
+        "name_evidence": evidence_for_field(pdx_evidence, "name"),
         "gender": value_or_unknown(pdx.get("gender")),
+        "gender_evidence": evidence_for_field(pdx_evidence, "gender", "sex"),
         "age": pdx.get("age"),
+        "age_evidence": evidence_for_field(pdx_evidence, "age", "dob", "date of birth"),
         "height": value_or_unknown(pdx.get("height")),
+        "height_evidence": evidence_for_field(pdx_evidence, "height"),
         "weight": value_or_unknown(pdx.get("weight")),
-        "evidence_quote": evidence_list_to_quote(pdx.get("evidence")),
+        "weight_evidence": evidence_for_field(pdx_evidence, "weight"),
+        "evidence_quote": evidence_items_to_text(pdx_evidence),
+        "evidence_items": pdx_evidence,
     }
 
     qs = data.get("medicare_qualifying_stay", {}) or {}
+    qs_evidence = normalize_evidence_items(qs.get("evidence"))
     v1["medicare_qualifying_stay"] = {
         "qualifying_stay": value_or_unknown(qs.get("qualifying_stay")),
+        "qualifying_stay_evidence": evidence_for_field(qs_evidence, "qualifying", "inpatient", "midnight"),
         "inpatient_midnights": qs.get("inpatient_midnights"),
+        "inpatient_midnights_evidence": evidence_for_field(qs_evidence, "inpatient", "midnight"),
         "notes": value_or_unknown(qs.get("notes"), allow_empty=True),
-        "evidence_quote": evidence_list_to_quote(qs.get("evidence")),
+        "notes_evidence": evidence_for_field(qs_evidence, "notes"),
+        "evidence_quote": evidence_items_to_text(qs_evidence),
+        "evidence_items": qs_evidence,
     }
 
     addr = data.get("address", {}) or {}
+    addr_evidence = normalize_evidence_items(addr.get("evidence"))
     v1["address"] = {
         "raw": value_or_unknown(addr.get("raw")),
-        "evidence_quote": evidence_list_to_quote(addr.get("evidence")),
+        "raw_evidence": evidence_for_field(addr_evidence, "address"),
+        "evidence_quote": evidence_items_to_text(addr_evidence),
+        "evidence_items": addr_evidence,
     }
 
     pay = data.get("payors", {}) or {}
+    pay_primary_evidence = normalize_evidence_items(pay.get("primary_evidence"))
+    pay_secondary_evidence = normalize_evidence_items(pay.get("secondary_evidence"))
     v1["payors"] = {
         "primary": value_or_unknown(pay.get("primary")),
+        "primary_evidence": pay_primary_evidence,
         "primary_source_field": value_or_unknown(pay.get("primary_source_field")),
-        "primary_evidence_quote": evidence_list_to_quote(pay.get("primary_evidence")),
+        "primary_source_field_evidence": pay_primary_evidence,
+        "primary_evidence_quote": evidence_items_to_text(pay_primary_evidence),
         "secondary": value_or_unknown(pay.get("secondary")),
+        "secondary_evidence": pay_secondary_evidence,
         "secondary_source_field": value_or_unknown(pay.get("secondary_source_field")),
-        "secondary_evidence_quote": evidence_list_to_quote(pay.get("secondary_evidence")),
+        "secondary_source_field_evidence": pay_secondary_evidence,
+        "secondary_evidence_quote": evidence_items_to_text(pay_secondary_evidence),
     }
 
     primary_dx = data.get("primary_diagnosis", {}) or {}
+    primary_dx_evidence = normalize_evidence_items(primary_dx.get("evidence"))
     v1["primary_diagnosis"] = {
         "diagnosis": value_or_unknown(primary_dx.get("diagnosis")),
-        "evidence_quote": evidence_list_to_quote(primary_dx.get("evidence")),
+        "diagnosis_evidence": evidence_for_field(primary_dx_evidence, "diagnosis", "primary"),
+        "evidence_quote": evidence_items_to_text(primary_dx_evidence),
+        "evidence_items": primary_dx_evidence,
     }
 
     secondary_dx = data.get("secondary_diagnoses", {}) or {}
+    secondary_dx_evidence = normalize_evidence_items(secondary_dx.get("evidence"))
     v1["secondary_diagnoses"] = {
         "items": secondary_dx.get("items") or [],
-        "evidence_quote": evidence_list_to_quote(secondary_dx.get("evidence")),
+        "items_evidence": secondary_dx_evidence,
+        "evidence_quote": evidence_items_to_text(secondary_dx_evidence),
+        "evidence_items": secondary_dx_evidence,
     }
 
     mental = data.get("mental_status", {}) or {}
+    mental_evidence = normalize_evidence_items(mental.get("evidence"))
     v1["mental_status"] = {
         "summary": value_or_unknown(mental.get("summary")),
-        "evidence_quote": evidence_list_to_quote(mental.get("evidence")),
+        "summary_evidence": evidence_for_field(mental_evidence, "mental", "orientation", "status"),
+        "evidence_quote": evidence_items_to_text(mental_evidence),
+        "evidence_items": mental_evidence,
     }
 
     cog = data.get("cognition", {}) or {}
+    cog_evidence = normalize_evidence_items(cog.get("evidence"))
     v1["cognition"] = {
         "ao_x": value_or_unknown(cog.get("ao_x")),
+        "ao_x_evidence": evidence_for_field(cog_evidence, "ao", "orientation"),
         "capacity_concerns": value_or_unknown(cog.get("capacity_concerns")),
+        "capacity_concerns_evidence": evidence_for_field(cog_evidence, "capacity"),
         "dpoa_present": value_or_unknown(cog.get("dpoa_present")),
+        "dpoa_present_evidence": evidence_for_field(cog_evidence, "dpoa"),
         "decision_maker": value_or_unknown(cog.get("decision_maker")),
-        "evidence_quote": evidence_list_to_quote(cog.get("evidence")),
+        "decision_maker_evidence": evidence_for_field(cog_evidence, "decision maker"),
+        "evidence_quote": evidence_items_to_text(cog_evidence),
+        "evidence_items": cog_evidence,
     }
 
     social = data.get("social_risk", {}) or {}
+    social_evidence = normalize_evidence_items(social.get("evidence"))
     v1["social_risk"] = {
         "homelessness": value_or_unknown(social.get("homelessness")),
+        "homelessness_evidence": evidence_for_field(social_evidence, "homeless"),
         "hoarding": value_or_unknown(social.get("hoarding")),
+        "hoarding_evidence": evidence_for_field(social_evidence, "hoarding"),
         "aps_open_case": value_or_unknown(social.get("aps_open_case")),
+        "aps_open_case_evidence": evidence_for_field(social_evidence, "aps"),
         "caregiver_support": value_or_unknown(social.get("caregiver_support")),
+        "caregiver_support_evidence": evidence_for_field(social_evidence, "caregiver"),
         "home_safety_concerns": value_or_unknown(social.get("home_safety_concerns")),
+        "home_safety_concerns_evidence": evidence_for_field(social_evidence, "home", "safety"),
         "psychosocial_notes": value_or_unknown(social.get("psychosocial_notes")),
-        "evidence_quote": evidence_list_to_quote(social.get("evidence")),
+        "psychosocial_notes_evidence": evidence_for_field(social_evidence, "psychosocial", "notes"),
+        "evidence_quote": evidence_items_to_text(social_evidence),
+        "evidence_items": social_evidence,
     }
 
     onc = data.get("oncology", {}) or {}
+    onc_evidence = normalize_evidence_items(onc.get("evidence"))
     v1["oncology"] = {
         "history_of_cancer": value_or_unknown(onc.get("history_of_cancer")),
+        "history_of_cancer_evidence": evidence_for_field(onc_evidence, "cancer", "history"),
         "active_chemo": value_or_unknown(onc.get("active_chemo")),
+        "active_chemo_evidence": evidence_for_field(onc_evidence, "chemo"),
         "active_radiation": value_or_unknown(onc.get("active_radiation")),
+        "active_radiation_evidence": evidence_for_field(onc_evidence, "radiation"),
         "oncology_meds": onc.get("oncology_meds") or [],
-        "evidence_quote": evidence_list_to_quote(onc.get("evidence")),
+        "oncology_meds_evidence": onc_evidence,
+        "evidence_quote": evidence_items_to_text(onc_evidence),
+        "evidence_items": onc_evidence,
     }
 
     oxy = data.get("oxygen_dependency", {}) or {}
+    oxy_evidence = normalize_evidence_items(oxy.get("evidence"))
     v1["oxygen_dependency"] = {
         "uses_oxygen": value_or_unknown(oxy.get("uses_oxygen")),
+        "uses_oxygen_evidence": evidence_for_field(oxy_evidence, "oxygen"),
         "liters_per_min": value_or_unknown(oxy.get("liters_per_min")),
+        "liters_per_min_evidence": evidence_for_field(oxy_evidence, "lpm", "liters"),
         "delivery_method": value_or_unknown(oxy.get("delivery_method")),
+        "delivery_method_evidence": evidence_for_field(oxy_evidence, "delivery", "nasal"),
         "cpap_or_bipap": value_or_unknown(oxy.get("cpap_or_bipap")),
-        "evidence_quote": evidence_list_to_quote(oxy.get("evidence")),
+        "cpap_or_bipap_evidence": evidence_for_field(oxy_evidence, "cpap", "bipap"),
+        "evidence_quote": evidence_items_to_text(oxy_evidence),
+        "evidence_items": oxy_evidence,
     }
 
     allergies = data.get("allergies", {}) or {}
@@ -930,104 +1028,171 @@ def coerce_analysis_payload(data: dict) -> dict:
     for item in (allergies.get("items") or []):
         if not isinstance(item, dict):
             continue
+        item_evidence = normalize_evidence_items(item.get("evidence"))
         allergy_items.append({
             "allergen": value_or_unknown(item.get("allergen")),
             "reaction": value_or_unknown(item.get("reaction")),
             "severity": normalize_risk(item.get("severity")),
-            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+            "allergen_evidence": evidence_for_field(item_evidence, "allergen", "allergy"),
+            "reaction_evidence": evidence_for_field(item_evidence, "reaction"),
+            "severity_evidence": evidence_for_field(item_evidence, "severity"),
+            "evidence_quote": evidence_items_to_text(item_evidence),
+            "evidence_items": item_evidence,
         })
     v1["allergies"] = allergy_items
 
     diet = data.get("diet", {}) or {}
+    diet_evidence = normalize_evidence_items(diet.get("evidence"))
     v1["diet"] = {
         "diet_order": value_or_unknown(diet.get("diet_order")),
+        "diet_order_evidence": evidence_for_field(diet_evidence, "diet"),
         "texture_or_consistency": value_or_unknown(diet.get("texture_or_consistency")),
+        "texture_or_consistency_evidence": evidence_for_field(diet_evidence, "texture", "consistency"),
         "feeding_assistance": value_or_unknown(diet.get("feeding_assistance")),
-        "evidence_quote": evidence_list_to_quote(diet.get("evidence")),
+        "feeding_assistance_evidence": evidence_for_field(diet_evidence, "feeding"),
+        "evidence_quote": evidence_items_to_text(diet_evidence),
+        "evidence_items": diet_evidence,
     }
 
     polst = data.get("polst_advance_directives", {}) or {}
+    polst_evidence = normalize_evidence_items(polst.get("evidence"))
     v1["polst_advance_directives"] = {
         "code_status": value_or_unknown(polst.get("code_status")),
+        "code_status_evidence": evidence_for_field(polst_evidence, "code status"),
         "polst_present": value_or_unknown(polst.get("polst_present")),
+        "polst_present_evidence": evidence_for_field(polst_evidence, "polst"),
         "advance_directive": value_or_unknown(polst.get("advance_directive")),
+        "advance_directive_evidence": evidence_for_field(polst_evidence, "advance"),
         "healthcare_decision_maker": value_or_unknown(polst.get("healthcare_decision_maker")),
-        "evidence_quote": evidence_list_to_quote(polst.get("evidence")),
+        "healthcare_decision_maker_evidence": evidence_for_field(polst_evidence, "decision maker", "healthcare"),
+        "evidence_quote": evidence_items_to_text(polst_evidence),
+        "evidence_items": polst_evidence,
     }
 
     tubes = data.get("tubes", {}) or {}
+    tubes_evidence = normalize_evidence_items(tubes.get("evidence"))
     v1["tubes"] = {
         "ng_tube": value_or_unknown(tubes.get("ng_tube")),
+        "ng_tube_evidence": evidence_for_field(tubes_evidence, "ng", "nasogastric"),
         "og_tube": value_or_unknown(tubes.get("og_tube")),
+        "og_tube_evidence": evidence_for_field(tubes_evidence, "og", "orogastric"),
         "g_tube": value_or_unknown(tubes.get("g_tube")),
+        "g_tube_evidence": evidence_for_field(tubes_evidence, "g-tube", "g tube", "peg"),
         "other_devices": value_or_unknown(tubes.get("other_devices")),
-        "evidence_quote": evidence_list_to_quote(tubes.get("evidence")),
+        "other_devices_evidence": evidence_for_field(tubes_evidence, "device"),
+        "evidence_quote": evidence_items_to_text(tubes_evidence),
+        "evidence_items": tubes_evidence,
     }
 
     dialysis = data.get("dialysis", {}) or {}
+    dialysis_evidence = normalize_evidence_items(dialysis.get("evidence"))
     v1["dialysis"] = {
         "requires_dialysis": value_or_unknown(dialysis.get("requires_dialysis")),
+        "requires_dialysis_evidence": evidence_for_field(dialysis_evidence, "dialysis"),
         "dialysis_type": value_or_unknown(dialysis.get("dialysis_type")),
+        "dialysis_type_evidence": evidence_for_field(dialysis_evidence, "type"),
         "frequency": value_or_unknown(dialysis.get("frequency")),
+        "frequency_evidence": evidence_for_field(dialysis_evidence, "frequency"),
         "access_site": dialysis.get("access_site") or [],
+        "access_site_evidence": dialysis_evidence,
         "dialysis_location": value_or_unknown(dialysis.get("dialysis_location")),
+        "dialysis_location_evidence": evidence_for_field(dialysis_evidence, "location"),
         "transport_required": value_or_unknown(dialysis.get("transport_required")),
+        "transport_required_evidence": evidence_for_field(dialysis_evidence, "transport"),
         "special_considerations": value_or_unknown(dialysis.get("special_considerations")),
-        "evidence_quote": evidence_list_to_quote(dialysis.get("evidence")),
+        "special_considerations_evidence": evidence_for_field(dialysis_evidence, "considerations", "notes"),
+        "evidence_quote": evidence_items_to_text(dialysis_evidence),
+        "evidence_items": dialysis_evidence,
     }
 
     wounds = data.get("wound_management", {}) or {}
+    wound_evidence = normalize_evidence_items(wounds.get("evidence"))
     v1["wound_management"] = {
         "has_active_wounds": value_or_unknown(wounds.get("has_active_wounds")),
+        "has_active_wounds_evidence": evidence_for_field(wound_evidence, "wound"),
         "pressure_ulcer": value_or_unknown(wounds.get("pressure_ulcer")),
+        "pressure_ulcer_evidence": evidence_for_field(wound_evidence, "pressure", "ulcer"),
         "pressure_ulcer_stage": value_or_unknown(wounds.get("pressure_ulcer_stage")),
+        "pressure_ulcer_stage_evidence": evidence_for_field(wound_evidence, "stage"),
         "pressure_ulcer_stage2_count": wounds.get("pressure_ulcer_stage2_count"),
+        "pressure_ulcer_stage2_count_evidence": evidence_for_field(wound_evidence, "stage 2"),
         "other_wound_types": wounds.get("other_wound_types") or [],
+        "other_wound_types_evidence": wound_evidence,
         "lal_recommended": value_or_unknown(wounds.get("lal_recommended")),
-        "evidence_quote": evidence_list_to_quote(wounds.get("evidence")),
+        "lal_recommended_evidence": evidence_for_field(wound_evidence, "lal"),
+        "evidence_quote": evidence_items_to_text(wound_evidence),
+        "evidence_items": wound_evidence,
     }
 
     therapy = data.get("therapy_needs", {}) or {}
+    therapy_evidence = normalize_evidence_items(therapy.get("evidence"))
     v1["therapy_needs"] = {
         "pt": value_or_unknown(therapy.get("pt")),
+        "pt_evidence": evidence_for_field(therapy_evidence, "pt"),
         "ot": value_or_unknown(therapy.get("ot")),
+        "ot_evidence": evidence_for_field(therapy_evidence, "ot"),
         "st": value_or_unknown(therapy.get("st")),
+        "st_evidence": evidence_for_field(therapy_evidence, "st"),
         "pt_function_level": value_or_unknown(therapy.get("pt_function_level")),
+        "pt_function_level_evidence": evidence_for_field(therapy_evidence, "pt", "function"),
         "ot_function_level": value_or_unknown(therapy.get("ot_function_level")),
+        "ot_function_level_evidence": evidence_for_field(therapy_evidence, "ot", "function"),
         "st_function_level": value_or_unknown(therapy.get("st_function_level")),
+        "st_function_level_evidence": evidence_for_field(therapy_evidence, "st", "function"),
         "participation": value_or_unknown(therapy.get("participation")),
+        "participation_evidence": evidence_for_field(therapy_evidence, "participation"),
         "reason_for_snf": value_or_unknown(therapy.get("reason_for_snf")),
-        "evidence_quote": evidence_list_to_quote(therapy.get("evidence")),
+        "reason_for_snf_evidence": evidence_for_field(therapy_evidence, "reason"),
+        "evidence_quote": evidence_items_to_text(therapy_evidence),
+        "evidence_items": therapy_evidence,
     }
 
     fall = data.get("fall_risk", {}) or {}
+    fall_evidence = normalize_evidence_items(fall.get("evidence"))
     v1["fall_risk"] = {
         "status": value_or_unknown(fall.get("status")),
+        "status_evidence": evidence_for_field(fall_evidence, "fall"),
         "details": value_or_unknown(fall.get("details")),
+        "details_evidence": evidence_for_field(fall_evidence, "details"),
         "assist_device": value_or_unknown(fall.get("assist_device")),
+        "assist_device_evidence": evidence_for_field(fall_evidence, "assist", "device"),
         "recent_falls_last_3_months": value_or_unknown(fall.get("recent_falls_last_3_months")),
+        "recent_falls_last_3_months_evidence": evidence_for_field(fall_evidence, "falls", "3 month"),
         "injury_from_fall": value_or_unknown(fall.get("injury_from_fall")),
+        "injury_from_fall_evidence": evidence_for_field(fall_evidence, "injury"),
         "implied_fall_evidence": fall.get("implied_fall_evidence") or [],
-        "evidence_quote": evidence_list_to_quote(fall.get("evidence")),
+        "implied_fall_evidence_items": fall_evidence,
+        "evidence_quote": evidence_items_to_text(fall_evidence),
+        "evidence_items": fall_evidence,
     }
 
     dme = data.get("dme", {}) or {}
+    dme_evidence = normalize_evidence_items(dme.get("evidence"))
     v1["dme"] = {
         "current_dme": dme.get("current_dme") or [],
+        "current_dme_evidence": dme_evidence,
         "needs_dme_at_snf": dme.get("needs_dme_at_snf") or [],
-        "evidence_quote": evidence_list_to_quote(dme.get("evidence")),
+        "needs_dme_at_snf_evidence": dme_evidence,
+        "evidence_quote": evidence_items_to_text(dme_evidence),
+        "evidence_items": dme_evidence,
     }
 
     labs = data.get("recent_labs_summary", {}) or {}
+    labs_evidence = normalize_evidence_items(labs.get("evidence"))
     v1["recent_labs_summary"] = {
         "summary": value_or_unknown(labs.get("summary")),
-        "evidence_quote": evidence_list_to_quote(labs.get("evidence")),
+        "summary_evidence": evidence_for_field(labs_evidence, "lab"),
+        "evidence_quote": evidence_items_to_text(labs_evidence),
+        "evidence_items": labs_evidence,
     }
 
     surg = data.get("recent_surgical_history", {}) or {}
+    surg_evidence = normalize_evidence_items(surg.get("evidence"))
     v1["recent_surgical_history"] = {
         "summary": value_or_unknown(surg.get("summary")),
-        "evidence_quote": evidence_list_to_quote(surg.get("evidence")),
+        "summary_evidence": evidence_for_field(surg_evidence, "surg", "surgery"),
+        "evidence_quote": evidence_items_to_text(surg_evidence),
+        "evidence_items": surg_evidence,
     }
 
     meds_block = data.get("medications")
@@ -1039,6 +1204,7 @@ def coerce_analysis_payload(data: dict) -> dict:
     for item in meds_items:
         if not isinstance(item, dict):
             continue
+        med_evidence = normalize_evidence_items(item.get("evidence"))
         normalized_meds.append({
             "name": value_or_unknown(item.get("name")),
             "dose": value_or_unknown(item.get("dose")),
@@ -1047,7 +1213,13 @@ def coerce_analysis_payload(data: dict) -> dict:
             "high_cost_risk": normalize_risk(item.get("high_cost_risk")),
             "complexity": normalize_risk(item.get("complexity")),
             "notes": value_or_unknown(item.get("notes"), allow_empty=True),
-            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+            "name_evidence": evidence_for_field(med_evidence, "name"),
+            "dose_evidence": evidence_for_field(med_evidence, "dose"),
+            "frequency_evidence": evidence_for_field(med_evidence, "frequency"),
+            "route_evidence": evidence_for_field(med_evidence, "route"),
+            "notes_evidence": evidence_for_field(med_evidence, "notes"),
+            "evidence_quote": evidence_items_to_text(med_evidence),
+            "evidence_items": med_evidence,
         })
     v1["medications"] = normalized_meds
 
@@ -1056,11 +1228,16 @@ def coerce_analysis_payload(data: dict) -> dict:
     for item in (iv_meds.get("items") or []):
         if not isinstance(item, dict):
             continue
+        iv_evidence = normalize_evidence_items(item.get("evidence"))
         iv_items.append({
             "name": value_or_unknown(item.get("name")),
             "frequency": value_or_unknown(item.get("frequency")),
             "duration_days": item.get("duration_days"),
-            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+            "name_evidence": evidence_for_field(iv_evidence, "name"),
+            "frequency_evidence": evidence_for_field(iv_evidence, "frequency"),
+            "duration_days_evidence": evidence_for_field(iv_evidence, "duration", "days"),
+            "evidence_quote": evidence_items_to_text(iv_evidence),
+            "evidence_items": iv_evidence,
         })
     v1["iv_medications"] = iv_items
 
@@ -1069,10 +1246,14 @@ def coerce_analysis_payload(data: dict) -> dict:
     for item in (hazards.get("items") or []):
         if not isinstance(item, dict):
             continue
+        hazard_evidence = normalize_evidence_items(item.get("evidence"))
         hazard_items.append({
             "hazard": value_or_unknown(item.get("hazard")),
             "severity": normalize_risk(item.get("severity")),
-            "evidence_quote": evidence_list_to_quote(item.get("evidence")),
+            "hazard_evidence": evidence_for_field(hazard_evidence, "hazard"),
+            "severity_evidence": evidence_for_field(hazard_evidence, "severity"),
+            "evidence_quote": evidence_items_to_text(hazard_evidence),
+            "evidence_items": hazard_evidence,
         })
     v1["hazards"] = hazard_items
 
@@ -2773,7 +2954,9 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "ONCOLOGY:\n"
             "- Capture active chemotherapy or radiation explicitly.\n\n"
             "EVIDENCE:\n"
-            "- For every evidence array, include page/source_field/quote when visible.\n\n"
+            "- For every evidence array, include page/source_field/quote when visible.\n"
+            "- Do NOT guess page numbers. If the page is not explicitly visible, set page to null.\n"
+            "- Use exact quoted text from the document; do not paraphrase.\n\n"
             "Return ONLY valid JSON matching the schema."
         )
 
@@ -3063,7 +3246,9 @@ def analyze():
         "SURGICAL HISTORY:\n"
         "- Summarize surgeries from the past 12 months only.\n\n"
         "EVIDENCE:\n"
-        "- For every evidence array, include page/source_field/quote when visible.\n\n"
+        "- For every evidence array, include page/source_field/quote when visible.\n"
+        "- Do NOT guess page numbers. If the page is not explicitly visible, set page to null.\n"
+        "- Use exact quoted text from the document; do not paraphrase.\n\n"
         "Return ONLY valid JSON matching the schema."
     )
 
