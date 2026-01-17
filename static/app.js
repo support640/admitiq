@@ -439,8 +439,37 @@ function renderResult(data) {
         ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
         ${pill(`Financial: ${derived.financial_risk || "unknown"}`, riskLevelToColor(derived.financial_risk))}
         ${pill(`Long-term: ${derived.long_term_stay_risk || "unknown"}`, riskLevelToColor(derived.long_term_stay_risk))}
+        ${pill(`Distance: ${derived.distance_status || "unknown"}`, "secondary")}
         ${pill(`Hard stops: ${hardStops.length}`, hardStops.length ? "danger" : "secondary")}
       </div>
+      ${hardStops.length ? `
+        <div class="alert alert-danger mt-3 mb-0">
+          <strong>Hard stops:</strong>
+          <ul class="mb-0">${hardStops.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+        </div>` : ""
+      }
+      ${redFlags.length ? `
+        <div class="mt-3">
+          <div class="text-muted small mb-1">Red flags</div>
+          ${listItemsWithFlags(redFlags, [])}
+        </div>` : ""
+      }
+      ${(data.policy_reasons || []).length ? `
+        <div class="mt-3">
+          <div class="text-muted small mb-1">Policy reasons</div>
+          <ul class="mb-0">${(data.policy_reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+        </div>` : ""
+      }
+      <details class="mt-3">
+        <summary class="text-muted small">How these are calculated</summary>
+        <div class="small text-muted mt-2">
+          <div><strong>Safety</strong>: derived from clinical risks (e.g., oxygen needs, wounds, falls, dialysis) and hard stops.</div>
+          <div><strong>Financial</strong>: derived from payor mix and high-cost medication flags.</div>
+          <div><strong>Long-term</strong>: derived from discharge barriers, social risks, and Medicaid indicators.</div>
+          <div><strong>Distance</strong>: placeholder from address checks (not currently calculated).</div>
+          <div><strong>Hard stops</strong>: deterministic rules based on facility constraints (e.g., max oxygen LPM).</div>
+        </div>
+      </details>
       <div class="summary-actions">
         <button class="btn btn-outline-secondary btn-sm" type="button" onclick="window.print()">Print / Export</button>
       </div>
@@ -457,46 +486,6 @@ function renderResult(data) {
   const header = `
     ${stickySummary}
     ${missingCriticalBox}
-    <div class="card shadow-sm border-0 mb-3">
-      <div class="card-body p-4">
-        <div class="h6 mb-3">Decision drivers</div>
-        <div class="d-flex flex-wrap gap-2">
-          ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
-          ${pill(`Financial: ${derived.financial_risk || "unknown"}`, riskLevelToColor(derived.financial_risk))}
-          ${pill(`Long-term: ${derived.long_term_stay_risk || "unknown"}`, riskLevelToColor(derived.long_term_stay_risk))}
-          ${pill(`Distance: ${derived.distance_status || "unknown"}`, "secondary")}
-          ${pill(`Hard stops: ${hardStops.length}`, hardStops.length ? "danger" : "secondary")}
-        </div>
-        ${hardStops.length ? `
-          <div class="alert alert-danger mt-3 mb-0">
-            <strong>Hard stops:</strong>
-            <ul class="mb-0">${hardStops.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
-          </div>` : ""
-        }
-        ${redFlags.length ? `
-          <div class="mt-3">
-            <div class="text-muted small mb-1">Red flags</div>
-            ${listItemsWithFlags(redFlags, [])}
-          </div>` : ""
-        }
-        ${(data.policy_reasons || []).length ? `
-          <div class="mt-3">
-            <div class="text-muted small mb-1">Policy reasons</div>
-            <ul class="mb-0">${(data.policy_reasons || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul>
-          </div>` : ""
-        }
-        <details class="mt-3">
-          <summary class="text-muted small">How these are calculated</summary>
-          <div class="small text-muted mt-2">
-            <div><strong>Safety</strong>: derived from clinical risks (e.g., oxygen needs, wounds, falls, dialysis) and hard stops.</div>
-            <div><strong>Financial</strong>: derived from payor mix and high-cost medication flags.</div>
-            <div><strong>Long-term</strong>: derived from discharge barriers, social risks, and Medicaid indicators.</div>
-            <div><strong>Distance</strong>: placeholder from address checks (not currently calculated).</div>
-            <div><strong>Hard stops</strong>: deterministic rules based on facility constraints (e.g., max oxygen LPM).</div>
-          </div>
-        </details>
-      </div>
-    </div>
     <div class="alert alert-warning">
       <strong>Human sign-off required:</strong> verify evidence quotes and document the final disposition.
     </div>
