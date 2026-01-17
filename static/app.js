@@ -427,20 +427,29 @@ function renderResult(data) {
   const meds = data.medications || [];
   const highCostCount = uniqueMeds(meds.filter(m => m.high_cost_risk === "high")).length;
 
-  const stickySummary = `
-    <div class="sticky-summary">
-      <div class="summary-main">
-        <div class="summary-title">Decision</div>
-        <div class="summary-decision fw-semibold">${esc(decisionLabel(data.final_decision))}</div>
-        <div class="summary-sub">${esc(data.one_sentence_summary || "")}</div>
-        <div class="small text-muted mt-1">Confidence: ${esc(data.confidence_0_1)}</div>
+  const decisionSummary = `
+    <div class="decision-summary">
+      <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+        <div>
+          <div class="summary-title">Decision</div>
+          <div class="summary-decision fw-semibold">${esc(decisionLabel(data.final_decision))}</div>
+          <div class="summary-sub">${esc(data.one_sentence_summary || "")}</div>
+          <div class="small text-muted mt-1">Confidence: ${esc(data.confidence_0_1)}</div>
+        </div>
+        <div class="summary-actions">
+          <button class="btn btn-outline-secondary btn-sm" type="button" onclick="window.print()">Print / Export</button>
+        </div>
       </div>
-      <div class="summary-pills">
+      <div class="summary-pills mt-3">
         ${pill(`Safety: ${derived.safety_risk || "unknown"}`, riskLevelToColor(derived.safety_risk))}
         ${pill(`Financial: ${derived.financial_risk || "unknown"}`, riskLevelToColor(derived.financial_risk))}
         ${pill(`Long-term: ${derived.long_term_stay_risk || "unknown"}`, riskLevelToColor(derived.long_term_stay_risk))}
         ${pill(`Distance: ${derived.distance_status || "unknown"}`, "secondary")}
         ${pill(`Hard stops: ${hardStops.length}`, hardStops.length ? "danger" : "secondary")}
+      </div>
+      ${missingCriticalBox}
+      <div class="alert alert-warning mt-3">
+        <strong>Human sign-off required:</strong> verify evidence quotes and document the final disposition.
       </div>
       ${hardStops.length ? `
         <div class="alert alert-danger mt-3 mb-0">
@@ -470,9 +479,6 @@ function renderResult(data) {
           <div><strong>Hard stops</strong>: deterministic rules based on facility constraints (e.g., max oxygen LPM).</div>
         </div>
       </details>
-      <div class="summary-actions">
-        <button class="btn btn-outline-secondary btn-sm" type="button" onclick="window.print()">Print / Export</button>
-      </div>
     </div>
   `;
 
@@ -484,10 +490,10 @@ function renderResult(data) {
   ` : "";
 
   const header = `
-    ${stickySummary}
-    ${missingCriticalBox}
-    <div class="alert alert-warning">
-      <strong>Human sign-off required:</strong> verify evidence quotes and document the final disposition.
+    <div class="card shadow-sm border-0 mb-3">
+      <div class="card-body p-4">
+        ${decisionSummary}
+      </div>
     </div>
   `;
 
