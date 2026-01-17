@@ -3918,6 +3918,17 @@ def integrations():
         is_global_admin=is_global_admin()
     )
 
+@app.get("/org/admin")
+@login_required
+@role_required("admin")
+def org_admin():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    return render_template(
+        "org_admin.html",
+        user=session.get("user")
+    )
+
 @app.post("/admin/users/<int:user_id>/delete")
 def admin_user_delete(user_id: int):
     if not is_global_admin():
