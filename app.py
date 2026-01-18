@@ -400,7 +400,10 @@ def ensure_column(table: str, column: str, ddl: str) -> None:
     with ENGINE.begin() as conn:
         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
 
-def ensure_table(ddl: str) -> None:
+def ensure_table(ddl_sqlite: str, ddl_postgres: str | None = None) -> None:
+    ddl = ddl_sqlite
+    if ENGINE.dialect.name != "sqlite" and ddl_postgres:
+        ddl = ddl_postgres
     with ENGINE.begin() as conn:
         conn.execute(text(ddl))
 
@@ -429,9 +432,21 @@ ensure_table(
         text TEXT NOT NULL,
         bbox_json TEXT NOT NULL
     )
+    """,
     """
+    CREATE TABLE IF NOT EXISTS report_textract_lines (
+        id SERIAL PRIMARY KEY,
+        report_id INTEGER NOT NULL,
+        page_number INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        bbox_json TEXT NOT NULL
+    )
+    """,
 )
-ensure_table("CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)")
+ensure_table(
+    "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
+    "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
+)
 
 def get_or_create_org(name: str, status: str | None = None) -> Organization:
     clean_name = (name or "").strip() or DEFAULT_ORG_NAME
