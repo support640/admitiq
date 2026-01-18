@@ -806,7 +806,7 @@ async function loadPdfDocument(reportId) {
   if (!payload.url) throw new Error("Missing PDF URL");
 
   window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.js";
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.6.347/pdf.worker.min.js";
   const loadingTask = window.pdfjsLib.getDocument(payload.url);
   pdfState.doc = await loadingTask.promise;
   pdfState.loaded = true;
