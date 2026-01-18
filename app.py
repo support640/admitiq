@@ -4422,15 +4422,35 @@ def report_pdf_url(report_id: int):
     if not report or not report.pdf_s3_key:
         return jsonify({"error": "PDF not found"}), 404
 
+    return jsonify({"url": url_for("report_pdf_proxy", report_id=report_id)})
+
+@app.get("/reports/<int:report_id>/pdf")
+@login_required
+@role_required("admin", "reviewer", "viewer")
+@reauth_required
+def report_pdf_proxy(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    report = fetch_report_for_org(report_id, org_id)
+    if not report or not report.pdf_s3_key:
+        return jsonify({"error": "PDF not found"}), 404
+
     try:
-        url = S3_CLIENT.generate_presigned_url(
-            "get_object",
-            Params={"Bucket": report.pdf_s3_bucket or S3_BUCKET, "Key": report.pdf_s3_key},
-            ExpiresIn=60 * 15,
+        obj = S3_CLIENT.get_object(
+            Bucket=report.pdf_s3_bucket or S3_BUCKET,
+            Key=report.pdf_s3_key,
         )
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
-    return jsonify({"url": url})
+
+    body = obj["Body"].read()
+    resp = Response(body, mimetype="application/pdf")
+    resp.headers["Content-Length"] = str(len(body))
+    resp.headers["Cache-Control"] = "private, max-age=60"
+    return resp
 
 @app.get("/reports/<int:report_id>/evidence")
 @login_required
