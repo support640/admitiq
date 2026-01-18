@@ -9,7 +9,7 @@ import smtplib
 from uuid import uuid4
 import threading
 from functools import wraps
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
@@ -727,6 +727,13 @@ def normalize_pdf_filename(filename: str) -> str:
 
 def norm_str(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+def format_ts_utc(ts: int | float, with_seconds: bool = False) -> str:
+    fmt = "%Y-%m-%d %H:%M:%S UTC" if with_seconds else "%Y-%m-%d %H:%M UTC"
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(fmt)
+    except (TypeError, ValueError, OSError):
+        return "unknown"
 
 def is_unknown(value: str) -> bool:
     return norm_str(value) in UNKNOWN_STRINGS
@@ -3494,7 +3501,7 @@ def index():
             payer_display = f"{source}: {payer}".strip(": ") if source or payer else "unknown"
             report_rows.append({
                 "id": report.id,
-                "created_at": datetime.fromtimestamp(report.created_at).strftime("%Y-%m-%d %H:%M"),
+                "created_at": format_ts_utc(report.created_at),
                 "patient_name": demo.get("name") or "unknown",
                 "hospital": hosp.get("name") or "unknown",
                 "payer_source": payer_display,
@@ -4085,7 +4092,14 @@ def admin_org_requests():
         return jsonify({"error": "Insufficient permissions"}), 403
     with SessionLocal() as session_db:
         orgs = session_db.execute(select(Organization).where(Organization.status == "pending")).scalars().all()
-    return render_template("admin_org_requests.html", orgs=orgs, user=session.get("user"))
+    org_rows = []
+    for org in orgs:
+        org_rows.append({
+            "id": org.id,
+            "name": org.name,
+            "created_at": format_ts_utc(org.created_at),
+        })
+    return render_template("admin_org_requests.html", orgs=org_rows, user=session.get("user"))
 
 @app.route("/admin/users", methods=["GET", "POST"])
 def admin_users():
@@ -4222,7 +4236,7 @@ def audit_logs():
     rows = []
     for item in logs:
         rows.append({
-            "ts": datetime.fromtimestamp(item.ts).strftime("%Y-%m-%d %H:%M:%S"),
+            "ts": format_ts_utc(item.ts, with_seconds=True),
             "user_email": item.user_email,
             "action": item.action,
             "report_id": item.report_id,
