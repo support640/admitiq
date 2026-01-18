@@ -4190,6 +4190,55 @@ def org_admin():
         user=session.get("user")
     )
 
+@app.get("/audit-logs")
+@login_required
+@reauth_required
+def audit_logs():
+    if not is_global_admin() and current_user_role() != "admin":
+        return jsonify({"error": "Insufficient permissions"}), 403
+
+    selected_org_id = None
+    org_name = None
+    if is_global_admin():
+        org_id_param = request.args.get("org_id", "").strip()
+        if org_id_param.isdigit():
+            selected_org_id = int(org_id_param)
+    else:
+        selected_org_id = current_user_org_id()
+
+    logs = []
+    with SessionLocal() as session_db:
+        orgs = session_db.execute(select(Organization).order_by(Organization.name)).scalars().all()
+        org_map = {org.id: org.name for org in orgs}
+        if selected_org_id:
+            org_name = org_map.get(selected_org_id)
+            logs = session_db.execute(
+                select(AuditLog)
+                .where(AuditLog.org_id == selected_org_id)
+                .order_by(AuditLog.ts.desc())
+                .limit(300)
+            ).scalars().all()
+
+    rows = []
+    for item in logs:
+        rows.append({
+            "ts": datetime.fromtimestamp(item.ts).strftime("%Y-%m-%d %H:%M:%S"),
+            "user_email": item.user_email,
+            "action": item.action,
+            "report_id": item.report_id,
+            "meta": item.meta,
+        })
+
+    return render_template(
+        "audit_logs.html",
+        logs=rows,
+        orgs=orgs,
+        selected_org_id=selected_org_id,
+        selected_org_name=org_name,
+        user=session.get("user"),
+        is_global_admin=is_global_admin(),
+    )
+
 @app.post("/admin/users/<int:user_id>/delete")
 def admin_user_delete(user_id: int):
     if not is_global_admin():
