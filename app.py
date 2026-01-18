@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, Column, Integer, String, Text, select, tex
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
 import requests
+import boto3
 import sentry_sdk
 from sentry_sdk.integrations.flask import FlaskIntegration
 import time
@@ -88,6 +89,10 @@ OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 OAUTH_REDIRECT_URL = os.getenv("OAUTH_REDIRECT_URL", "")
+
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+S3_BUCKET = os.getenv("S3_BUCKET", "")
+S3_PREFIX = os.getenv("S3_PREFIX", "reports/")
 
 oauth = OAuth(app)
 if GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET:
@@ -165,6 +170,16 @@ def save_facility_config(cfg: dict) -> None:
     with open(FACILITY_CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
+def normalize_s3_bucket(value: str) -> str:
+    if not value:
+        return ""
+    raw = value.strip()
+    if raw.startswith("arn:"):
+        parts = raw.split(":::")
+        if len(parts) == 2 and parts[1]:
+            return parts[1]
+    return raw
+
 def max_oxygen_lpm() -> float:
     return float(
         FACILITY_CONFIG
@@ -180,6 +195,9 @@ def high_cost_threshold() -> float:
     )
 
 FACILITY_CONFIG = load_facility_config()
+S3_BUCKET = normalize_s3_bucket(S3_BUCKET)
+S3_CLIENT = boto3.client("s3", region_name=AWS_REGION)
+TEXTRACT_CLIENT = boto3.client("textract", region_name=AWS_REGION)
 
 def send_email(to_addr: str, subject: str, body: str, reply_to: str | None = None) -> bool:
     host = os.getenv("SMTP_HOST", "").strip()
@@ -322,6 +340,11 @@ class Report(Base):
     org_id = Column(Integer, nullable=True, index=True)
     created_at = Column(Integer, nullable=False)
     report_json = Column(Text, nullable=False)
+    pdf_s3_bucket = Column(String, nullable=True)
+    pdf_s3_key = Column(String, nullable=True)
+    textract_job_id = Column(String, nullable=True)
+    textract_status = Column(String, nullable=True)
+    textract_error = Column(Text, nullable=True)
 
 class Organization(Base):
     __tablename__ = "organizations"
@@ -377,6 +400,10 @@ def ensure_column(table: str, column: str, ddl: str) -> None:
     with ENGINE.begin() as conn:
         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
 
+def ensure_table(ddl: str) -> None:
+    with ENGINE.begin() as conn:
+        conn.execute(text(ddl))
+
 ensure_column("users", "failed_login_attempts", "failed_login_attempts INTEGER NOT NULL DEFAULT 0")
 ensure_column("users", "locked_until", "locked_until INTEGER")
 ensure_column("users", "org_id", "org_id INTEGER")
@@ -384,9 +411,27 @@ ensure_column("users", "role", "role TEXT NOT NULL DEFAULT 'reviewer'")
 ensure_column("users", "status", "status TEXT NOT NULL DEFAULT 'pending'")
 ensure_column("users", "is_global_admin", "is_global_admin INTEGER NOT NULL DEFAULT 0")
 ensure_column("reports", "org_id", "org_id INTEGER")
+ensure_column("reports", "pdf_s3_bucket", "pdf_s3_bucket TEXT")
+ensure_column("reports", "pdf_s3_key", "pdf_s3_key TEXT")
+ensure_column("reports", "textract_job_id", "textract_job_id TEXT")
+ensure_column("reports", "textract_status", "textract_status TEXT")
+ensure_column("reports", "textract_error", "textract_error TEXT")
 ensure_column("organizations", "status", "status TEXT NOT NULL DEFAULT 'pending'")
 ensure_column("audit_logs", "org_id", "org_id INTEGER")
 ensure_column("audit_logs", "meta", "meta TEXT")
+
+ensure_table(
+    """
+    CREATE TABLE IF NOT EXISTS report_textract_lines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_id INTEGER NOT NULL,
+        page_number INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        bbox_json TEXT NOT NULL
+    )
+    """
+)
+ensure_table("CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)")
 
 def get_or_create_org(name: str, status: str | None = None) -> Organization:
     clean_name = (name or "").strip() or DEFAULT_ORG_NAME
@@ -450,19 +495,44 @@ def init_med_cost_cache():
 
 init_med_cost_cache()
 
-def save_report(user_email: str, payload: dict[str, Any], org_id: int | None) -> int:
+def save_report(
+    user_email: str,
+    payload: dict[str, Any],
+    org_id: int | None,
+    pdf_s3_bucket: str | None = None,
+    pdf_s3_key: str | None = None,
+    textract_job_id: str | None = None,
+    textract_status: str | None = None,
+    textract_error: str | None = None,
+) -> int:
     report_json = json.dumps(payload)
     with SessionLocal() as session:
         report = Report(
             user_email=user_email,
             org_id=org_id,
             created_at=int(time.time()),
-            report_json=report_json
+            report_json=report_json,
+            pdf_s3_bucket=pdf_s3_bucket,
+            pdf_s3_key=pdf_s3_key,
+            textract_job_id=textract_job_id,
+            textract_status=textract_status,
+            textract_error=textract_error,
         )
         session.add(report)
         session.commit()
         session.refresh(report)
         return report.id
+
+def update_report_textract(report_id: int, **fields: Any) -> None:
+    if not fields:
+        return
+    with SessionLocal() as session:
+        report = session.get(Report, report_id)
+        if not report:
+            return
+        for key, value in fields.items():
+            setattr(report, key, value)
+        session.commit()
 
 def fetch_reports_for_org(org_id: int) -> list[Report]:
     with SessionLocal() as session:
@@ -833,6 +903,62 @@ def evidence_for_field(items: list[dict[str, Any]], *keys: str) -> list[dict[str
 def normalize_match_text(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
+def find_textract_matches(report_id: int, quote: str, page_number: int | None = None, limit: int = 6) -> list[dict[str, Any]]:
+    norm_quote = normalize_match_text(quote or "")
+    if not norm_quote:
+        return []
+    with ENGINE.connect() as conn:
+        if page_number:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT page_number, text, bbox_json
+                    FROM report_textract_lines
+                    WHERE report_id = :report_id AND page_number = :page_number
+                    """
+                ),
+                {"report_id": report_id, "page_number": page_number},
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT page_number, text, bbox_json
+                    FROM report_textract_lines
+                    WHERE report_id = :report_id
+                    LIMIT 1200
+                    """
+                ),
+                {"report_id": report_id},
+            ).fetchall()
+
+    quote_words = set(norm_quote.split())
+    scored = []
+    for row in rows:
+        line_text = row.text or ""
+        norm_line = normalize_match_text(line_text)
+        if not norm_line:
+            continue
+        if norm_quote in norm_line or norm_line in norm_quote:
+            score = len(norm_line)
+        else:
+            overlap = len(quote_words.intersection(norm_line.split()))
+            score = overlap
+        if score <= 0:
+            continue
+        scored.append((score, row))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    matches = []
+    for _score, row in scored[:limit]:
+        matches.append(
+            {
+                "page_number": row.page_number,
+                "text": row.text,
+                "bbox": json.loads(row.bbox_json),
+            }
+        )
+    return matches
+
 def extract_pdf_text_pages(pdf_bytes: bytes) -> list[str]:
     try:
         reader = PdfReader(BytesIO(pdf_bytes))
@@ -899,6 +1025,110 @@ def apply_evidence_page_map(data: dict, pdf_bytes: bytes) -> None:
                 visit(item)
 
     visit(data)
+
+def upload_pdf_to_s3(pdf_bytes: bytes, filename: str) -> tuple[str | None, str | None]:
+    if not S3_BUCKET:
+        return None, None
+    safe_name = normalize_pdf_filename(filename)
+    key = f"{S3_PREFIX}{uuid4().hex}_{safe_name}"
+    try:
+        S3_CLIENT.upload_fileobj(
+            BytesIO(pdf_bytes),
+            S3_BUCKET,
+            key,
+            ExtraArgs={"ContentType": "application/pdf"},
+        )
+    except Exception:
+        app.logger.exception("S3 upload failed")
+        return None, None
+    return S3_BUCKET, key
+
+def start_textract_job(bucket: str, key: str) -> str | None:
+    try:
+        resp = TEXTRACT_CLIENT.start_document_analysis(
+            DocumentLocation={"S3Object": {"Bucket": bucket, "Name": key}},
+            FeatureTypes=["FORMS", "TABLES"],
+        )
+        return resp.get("JobId")
+    except Exception:
+        app.logger.exception("Textract start failed")
+        return None
+
+def get_textract_blocks(job_id: str):
+    next_token = None
+    while True:
+        kwargs = {"JobId": job_id}
+        if next_token:
+            kwargs["NextToken"] = next_token
+        resp = TEXTRACT_CLIENT.get_document_analysis(**kwargs)
+        for block in resp.get("Blocks", []):
+            yield block
+        next_token = resp.get("NextToken")
+        if not next_token:
+            break
+
+def ingest_textract_lines(report_id: int, blocks: list[dict[str, Any]]) -> None:
+    rows = []
+    for block in blocks:
+        if block.get("BlockType") != "LINE":
+            continue
+        page_num = int(block.get("Page", 1))
+        bbox = block.get("Geometry", {}).get("BoundingBox")
+        text_val = (block.get("Text") or "").strip()
+        if not text_val or not bbox:
+            continue
+        rows.append(
+            {
+                "report_id": report_id,
+                "page_number": page_num,
+                "text": text_val,
+                "bbox_json": json.dumps(
+                    {
+                        "left": float(bbox["Left"]),
+                        "top": float(bbox["Top"]),
+                        "width": float(bbox["Width"]),
+                        "height": float(bbox["Height"]),
+                    }
+                ),
+            }
+        )
+    if not rows:
+        return
+    with ENGINE.begin() as conn:
+        conn.execute(
+            text("DELETE FROM report_textract_lines WHERE report_id = :report_id"),
+            {"report_id": report_id},
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO report_textract_lines (report_id, page_number, text, bbox_json)
+                VALUES (:report_id, :page_number, :text, :bbox_json)
+                """
+            ),
+            rows,
+        )
+
+def poll_textract_and_ingest(report_id: int, job_id: str) -> None:
+    update_report_textract(report_id, textract_status="processing", textract_job_id=job_id)
+    while True:
+        resp = TEXTRACT_CLIENT.get_document_analysis(JobId=job_id, MaxResults=1)
+        status = resp.get("JobStatus")
+        if status in ("SUCCEEDED", "FAILED", "PARTIAL_SUCCESS"):
+            break
+        time.sleep(2)
+
+    if status != "SUCCEEDED":
+        update_report_textract(report_id, textract_status="failed", textract_error=status)
+        return
+
+    blocks = list(get_textract_blocks(job_id))
+    ingest_textract_lines(report_id, blocks)
+    update_report_textract(report_id, textract_status="ready", textract_error=None)
+
+def start_textract_background(report_id: int, job_id: str) -> None:
+    thread = threading.Thread(target=poll_textract_and_ingest, args=(report_id, job_id), daemon=True)
+    thread.start()
 
 def coerce_meds_only_items(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
@@ -3028,6 +3258,12 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
     try:
         update_job(job_id, status="running", progress=5, message="Uploading PDF")
         safe_name = normalize_pdf_filename(filename)
+        s3_bucket, s3_key = upload_pdf_to_s3(pdf_bytes, safe_name)
+        textract_job_id = None
+        textract_status = None
+        if s3_bucket and s3_key:
+            textract_job_id = start_textract_job(s3_bucket, s3_key)
+            textract_status = "processing" if textract_job_id else None
         uploaded = client.files.create(
             file=(safe_name, BytesIO(pdf_bytes), "application/pdf"),
             purpose="user_data"
@@ -3164,8 +3400,18 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             "high_cost_threshold_monthly_usd": high_cost_threshold()
         })
 
-        report_id = save_report(user_email, data, org_id)
+        report_id = save_report(
+            user_email,
+            data,
+            org_id,
+            pdf_s3_bucket=s3_bucket,
+            pdf_s3_key=s3_key,
+            textract_job_id=textract_job_id,
+            textract_status=textract_status,
+        )
         log_audit(user_email, "report_created", report_id=report_id, org_id=org_id)
+        if textract_job_id:
+            start_textract_background(report_id, textract_job_id)
 
         update_job(job_id, status="done", progress=100, message="Complete", result=data)
     except Exception as e:
@@ -4139,7 +4385,56 @@ def report_detail(report_id: int):
         return jsonify({"error": "Report not found"}), 404
     log_audit(user_email, "report_view_json", report_id=report_id)
     payload = json.loads(report.report_json)
+    payload["pdf"] = {
+        "available": bool(report.pdf_s3_key),
+        "textract_status": report.textract_status or "unknown",
+        "textract_error": report.textract_error,
+        "report_id": report_id,
+    }
     return jsonify(scrub_nonfinite(payload))
+
+@app.get("/reports/<int:report_id>/pdf-url")
+@login_required
+@role_required("admin", "reviewer", "viewer")
+@reauth_required
+def report_pdf_url(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    report = fetch_report_for_org(report_id, org_id)
+    if not report or not report.pdf_s3_key:
+        return jsonify({"error": "PDF not found"}), 404
+
+    try:
+        url = S3_CLIENT.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": report.pdf_s3_bucket or S3_BUCKET, "Key": report.pdf_s3_key},
+            ExpiresIn=60 * 15,
+        )
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify({"url": url})
+
+@app.get("/reports/<int:report_id>/evidence")
+@login_required
+@role_required("admin", "reviewer", "viewer")
+@reauth_required
+def report_evidence(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    report = fetch_report_for_org(report_id, org_id)
+    if not report:
+        return jsonify({"error": "Report not found"}), 404
+    quote = (request.args.get("quote") or "").strip()
+    page_str = request.args.get("page") or ""
+    page_number = int(page_str) if page_str.isdigit() else None
+    matches = find_textract_matches(report_id, quote, page_number=page_number)
+    return jsonify({"matches": matches})
 
 @app.get("/reports/<int:report_id>/view")
 @login_required

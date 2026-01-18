@@ -539,6 +539,28 @@ def gen_therapy(rng: random.Random, archetype: str) -> Dict[str, Any]:
         return {"PT": rng.choice([0, 1, 2]), "OT": rng.choice([0, 1, 2]), "ST": rng.choice([0, 1])}
     return {"PT": rng.choice([0, 1, 2]), "OT": rng.choice([0, 1, 2]), "ST": rng.choice([0, 1, 2])}
 
+def gen_therapy_details(rng: random.Random, therapy: Dict[str, int]) -> Dict[str, Any]:
+    def participation_for(level: int) -> str:
+        if level == 0:
+            return "not participating"
+        if level == 1:
+            return rng.choice(["limited", "fair"])
+        if level == 2:
+            return rng.choice(["good", "fair"])
+        return rng.choice(["good", "excellent"])
+
+    def function_level_for(level: int) -> str:
+        return ["none", "low", "moderate", "high"][level]
+
+    return {
+        "pt_function_level": function_level_for(therapy["PT"]),
+        "pt_participation": participation_for(therapy["PT"]),
+        "ot_function_level": function_level_for(therapy["OT"]),
+        "ot_participation": participation_for(therapy["OT"]),
+        "st_function_level": function_level_for(therapy["ST"]),
+        "st_participation": participation_for(therapy["ST"]),
+    }
+
 def gen_function(rng: random.Random, archetype: str, facility: Dict[str, Any], edge: bool) -> Dict[str, Any]:
     caps = facility["capabilities"]
     max_assist = caps.get("max_assist_level", "2_assist")
@@ -579,6 +601,15 @@ def gen_function(rng: random.Random, archetype: str, facility: Dict[str, Any], e
 
     fall_risk = rng.random() < (0.65 if archetype in ("hip_fracture_rehab", "uti_delirium", "dementia_wandering") else 0.35)
     hx_falls = bool(fall_risk and rng.random() < 0.55)
+    falls_last_3_months = rng.randint(1, 3) if hx_falls else 0
+    fall_injury = bool(hx_falls and rng.random() < 0.35)
+    injury_desc = rng.choice(["contusion", "laceration", "sprain"]) if fall_injury else "none"
+    assistive_device = pick_weighted(rng, [
+        ("none", 0.25),
+        ("cane", 0.20),
+        ("walker", 0.35),
+        ("wheelchair", 0.20),
+    ])
 
     if archetype == "dementia_wandering":
         behavior = pick_weighted(rng, [("mild", 0.40), ("moderate", 0.35), ("one_to_one", 0.15), ("none", 0.10)])
@@ -597,6 +628,10 @@ def gen_function(rng: random.Random, archetype: str, facility: Dict[str, Any], e
         "behavior_level": behavior,
         "fall_risk": bool(fall_risk),
         "history_of_falls": hx_falls,
+        "falls_last_3_months": falls_last_3_months,
+        "fall_injury": fall_injury,
+        "fall_injury_details": injury_desc,
+        "assistive_device": assistive_device,
     }
 
 def gen_diet(rng: random.Random, archetype: str) -> Dict[str, Any]:
@@ -625,6 +660,8 @@ def gen_lines_tubes_meds(rng: random.Random, archetype: str, facility: Dict[str,
             gastric_tube = "PEG"
         elif rng.random() < 0.25:
             gastric_tube = "NG"
+        elif rng.random() < 0.08:
+            gastric_tube = "OG"
     if archetype == "uti_delirium":
         if rng.random() < 0.25:
             picc = True
@@ -657,6 +694,11 @@ def gen_lines_tubes_meds(rng: random.Random, archetype: str, facility: Dict[str,
         "radiation": radiation,
     }
     medications = gen_medications(rng, archetype, med_flags, edge)
+    for med in medications:
+        if med.get("route") == "IV":
+            med["duration_days"] = rng.choice([3, 5, 7, 10, 14])
+        if med.get("high_cost"):
+            med["monthly_cost_usd"] = round(rng.uniform(3600, 12000), 2)
     med_names = " ".join(m["name"].lower() for m in medications)
     med_flags["anticoagulant"] = any(
         k in med_names for k in ("apixaban", "warfarin", "enoxaparin", "heparin", "rivaroxaban")
@@ -667,6 +709,18 @@ def gen_lines_tubes_meds(rng: random.Random, archetype: str, facility: Dict[str,
     )
     high_cost = any(m["high_cost"] for m in medications)
 
+    dialysis_details = {
+        "requires_dialysis": bool(dialysis),
+        "route": rng.choice(["HD", "PD"]) if dialysis else "none",
+        "frequency": rng.choice(["3x/week", "MWF", "TTS"]) if dialysis else "none",
+    }
+    wound_details = {
+        "active_wounds": bool(wound_vac or rng.random() < 0.20),
+        "pressure_ulcers": bool(wound_vac or rng.random() < 0.15),
+        "pressure_ulcer_stages": rng.sample(["stage_1", "stage_2", "stage_3", "stage_4"], k=1) if wound_vac else [],
+        "lal_recommendation": bool(wound_vac or rng.random() < 0.20),
+        "notes": "wound vac in place" if wound_vac else "none",
+    }
     return {
         "lines_tubes": {
             "picc": bool(picc),
@@ -675,12 +729,98 @@ def gen_lines_tubes_meds(rng: random.Random, archetype: str, facility: Dict[str,
             "gastric_tube": gastric_tube,
             "dialysis": bool(dialysis),
         },
+        "dialysis_details": dialysis_details,
+        "wound_management": wound_details,
         "med_flags": {
             **med_flags,
             "high_cost_med_flag": bool(high_cost),
         },
         "medications": medications,
     }
+
+def gen_medicare_qualifying_stay(rng: random.Random, archetype: str) -> Dict[str, Any]:
+    qualifying = rng.random() < 0.85
+    midnights = rng.choice([2, 3, 4, 5]) if qualifying else rng.choice([0, 1, 2])
+    return {
+        "qualifying_stay": qualifying,
+        "inpatient_midnights": midnights,
+        "notes": "Meets 3-midnight rule" if qualifying and midnights >= 3 else "May not meet 3-midnight rule",
+    }
+
+def gen_mental_status(rng: random.Random, archetype: str) -> str:
+    if archetype in ("uti_delirium", "dementia_wandering"):
+        return rng.choice(["confused", "delirious", "disoriented"])
+    if archetype == "stroke_dysphagia":
+        return rng.choice(["alert", "mildly confused"])
+    return rng.choice(["alert and oriented", "alert", "oriented"])
+
+def gen_decision_making(rng: random.Random, cognition: str) -> Dict[str, Any]:
+    capacity = "impaired" if cognition in ("Delirium/Fluctuating", "Not oriented", "A&O x1") else "intact"
+    dpoa_present = rng.random() < (0.45 if capacity == "impaired" else 0.20)
+    decision_maker = rng.choice(["patient", "spouse", "adult_child", "guardian"])
+    if capacity == "intact":
+        decision_maker = "patient"
+    return {
+        "capacity": capacity,
+        "dpoa_present": bool(dpoa_present),
+        "decision_maker": decision_maker,
+    }
+
+def gen_oncology(rng: random.Random, med_flags: Dict[str, Any], medications: List[Dict[str, Any]]) -> Dict[str, Any]:
+    history = bool(med_flags.get("cancer"))
+    chemo = bool(med_flags.get("chemotherapy"))
+    radiation = bool(med_flags.get("radiation"))
+    onco_meds = [m["name"] for m in medications if m.get("high_cost") or "pl" in m.get("name", "").lower()]
+    return {
+        "history_of_cancer": history,
+        "active_chemo": chemo,
+        "active_radiation": radiation,
+        "oncology_medications": onco_meds,
+    }
+
+def gen_recent_surgery(rng: random.Random, archetype: str) -> Dict[str, Any]:
+    had = rng.random() < 0.45
+    if archetype in ("hip_fracture_rehab", "knee_replacement_rehab"):
+        had = True
+    years_ago = rng.uniform(0.1, 3.0) if had else 0.0
+    return {
+        "surgery_within_3_years": bool(had),
+        "procedure": rng.choice(["hip repair", "knee arthroplasty", "cholecystectomy", "cataract surgery"]) if had else "none",
+        "years_ago": round(years_ago, 1) if had else 0.0,
+    }
+
+def gen_dme(rng: random.Random, assistive_device: str) -> List[str]:
+    items = []
+    if assistive_device != "none":
+        items.append(assistive_device)
+    if rng.random() < 0.25:
+        items.append(rng.choice(["oxygen concentrator", "hospital bed", "commode", "shower chair"]))
+    return items
+
+def gen_polst(rng: random.Random, decision_maker: str) -> Dict[str, Any]:
+    code_status = rng.choice(["Full Code", "DNR", "DNI"])
+    polst_present = rng.random() < 0.55
+    advance_directive = rng.random() < 0.50
+    return {
+        "code_status": code_status,
+        "polst_present": bool(polst_present),
+        "advance_directive": bool(advance_directive),
+        "healthcare_decision_maker": decision_maker,
+    }
+
+def gen_missing_info_questions(rng: random.Random, edge: bool) -> List[str]:
+    if not edge and rng.random() < 0.65:
+        return []
+    pool = [
+        "Clarify baseline cognitive status",
+        "Confirm last dialysis session",
+        "Verify recent fall injuries",
+        "Provide updated medication list",
+        "Confirm code status/POLST availability",
+        "Clarify wound staging and treatment plan",
+    ]
+    rng.shuffle(pool)
+    return pool[: rng.randint(1, 3)]
 
 def evaluate_facility(patient: Dict[str, Any], facility: Dict[str, Any]) -> Tuple[str, List[str]]:
     caps = facility["capabilities"]
@@ -781,14 +921,23 @@ def generate_case(rng: random.Random, facility: Dict[str, Any], edge_rate: float
     demo = gen_demographics(rng)
     payer = gen_payer(rng, demo["age"])
     primary_dx, secondary_dx = diagnoses_for(archetype)
+    qualifying_stay = gen_medicare_qualifying_stay(rng, archetype)
+    mental_status = gen_mental_status(rng, archetype)
 
     o2 = gen_o2(rng, archetype, facility, edge)
     vitals = gen_vitals(rng, archetype, o2["spo2"])
     labs = gen_labs(rng, archetype)
     therapy = gen_therapy(rng, archetype)
+    therapy_details = gen_therapy_details(rng, therapy)
     func = gen_function(rng, archetype, facility, edge)
     diet = gen_diet(rng, archetype)
     lt_meds = gen_lines_tubes_meds(rng, archetype, facility, edge)
+    decision_making = gen_decision_making(rng, func["cognition"])
+    oncology = gen_oncology(rng, lt_meds["med_flags"], lt_meds["medications"])
+    surgery = gen_recent_surgery(rng, archetype)
+    dme = gen_dme(rng, func["assistive_device"])
+    polst = gen_polst(rng, decision_making["decision_maker"])
+    missing_questions = gen_missing_info_questions(rng, edge)
 
     # Rare PAP use (cpap/bipap) as an edge stressor
     pap = "none"
@@ -805,14 +954,17 @@ def generate_case(rng: random.Random, facility: Dict[str, Any], edge_rate: float
         "patient": demo,
         "payer": payer,
         "clinical": {
+            "medicare_qualifying_stay": qualifying_stay,
             "reason_for_hospital": primary_dx,
             "diagnoses": {"primary": primary_dx, "secondary": secondary_dx},
             "vitals": vitals,
             "o2": o2,
             "labs": labs,
             "pap": pap,
+            "mental_status": mental_status,
         },
         "therapy": therapy,
+        "therapy_details": therapy_details,
         "function": func,
         "diet": diet,
         "social": {"barriers": []},
@@ -829,6 +981,18 @@ def generate_case(rng: random.Random, facility: Dict[str, Any], edge_rate: float
     if edge and rng.random() < 0.25:
         barriers.append(rng.choice(["homelessness", "hoarding", "APS_involved", "unsafe_home"]))
     record["social"]["barriers"] = barriers
+    record["social"]["homelessness"] = "homelessness" in barriers
+    record["social"]["hoarding"] = "hoarding" in barriers
+    record["social"]["caregiver_support"] = "limited" if "limited_caregiver_support" in barriers else "adequate"
+    record["social"]["home_safety_concerns"] = "unsafe_home" in barriers
+    record["social"]["aps_open_case"] = "APS_involved" in barriers
+
+    record["clinical"]["decision_making"] = decision_making
+    record["clinical"]["oncology"] = oncology
+    record["clinical"]["recent_surgical_history"] = surgery
+    record["clinical"]["dme"] = dme
+    record["clinical"]["polst"] = polst
+    record["clinical"]["missing_information_questions"] = missing_questions
 
     decision, reasons = evaluate_facility(record, facility)
     record["ground_truth"] = {"decision": decision, "reasons": reasons}
@@ -907,6 +1071,16 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
     elems.append(_table(demo_tbl, [2.2*inch, 1.1*inch, 1.1*inch, 0.6*inch, 0.5*inch, 0.9*inch]))
     elems.append(Spacer(1, 10))
 
+    # Medicare Qualifying Stay
+    qual = clin.get("medicare_qualifying_stay", {})
+    qual_tbl = [
+        ["Qualifying Stay", "Inpatient Midnights", "Notes"],
+        [str(qual.get("qualifying_stay", False)), str(qual.get("inpatient_midnights", "")), qual.get("notes", "")],
+    ]
+    elems.append(Paragraph("Medicare Qualifying Stay", H))
+    elems.append(_table(qual_tbl, [1.6*inch, 1.6*inch, 2.8*inch]))
+    elems.append(Spacer(1, 10))
+
     # Coverage
     elems.append(Paragraph("Insurance / Coverage", H))
     cov_tbl = [
@@ -923,6 +1097,7 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
     elems.append(Paragraph(f"<b>Reason for Hospitalization:</b> {clin['reason_for_hospital']}", N))
     elems.append(Paragraph(f"<b>Primary Diagnosis:</b> {dx_primary}", N))
     elems.append(Paragraph(f"<b>Secondary Diagnoses:</b> {', '.join(dx_secondary)}", N))
+    elems.append(Paragraph(f"<b>Mental Status:</b> {clin.get('mental_status', 'unknown')}", N))
     elems.append(Spacer(1, 8))
 
     # Vitals + Oxygen
@@ -965,6 +1140,28 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
     elems.append(_table(lt_tbl, [0.9*inch, 1.1*inch, 0.9*inch, 1.2*inch, 0.9*inch]))
     elems.append(Spacer(1, 6))
 
+    # Dialysis / Wounds
+    dialysis = clin.get("dialysis_details", {})
+    dial_tbl = [
+        ["Dialysis", "Route", "Frequency"],
+        [str(dialysis.get("requires_dialysis", False)), dialysis.get("route", "none"), dialysis.get("frequency", "none")],
+    ]
+    elems.append(_table(dial_tbl, [1.6*inch, 1.6*inch, 2.8*inch]))
+    elems.append(Spacer(1, 6))
+
+    wound = clin.get("wound_management", {})
+    wound_tbl = [
+        ["Active Wounds", "Pressure Ulcers", "Stages", "LAL Recommendation"],
+        [
+            str(wound.get("active_wounds", False)),
+            str(wound.get("pressure_ulcers", False)),
+            ", ".join(wound.get("pressure_ulcer_stages", [])) or "none",
+            str(wound.get("lal_recommendation", False)),
+        ],
+    ]
+    elems.append(_table(wound_tbl, [1.4*inch, 1.4*inch, 1.6*inch, 1.6*inch]))
+    elems.append(Spacer(1, 10))
+
     # Medications
     elems.append(Paragraph("Medications", H))
     meds = clin.get("medications", [])
@@ -973,6 +1170,29 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
         for m in meds:
             med_tbl.append([m["name"], m["dose"], m["route"], m["frequency"]])
         elems.append(_table(med_tbl, [2.5*inch, 1.0*inch, 0.8*inch, 1.2*inch]))
+    else:
+        elems.append(Paragraph("None listed", N))
+    elems.append(Spacer(1, 10))
+
+    # High Cost / IV Medications
+    high_cost_meds = [m for m in meds if m.get("high_cost")]
+    iv_meds = [m for m in meds if m.get("route") == "IV"]
+    elems.append(Paragraph("High Cost Medications", H3))
+    if high_cost_meds:
+        hc_tbl = [["Name", "Monthly Cost (USD)"]]
+        for m in high_cost_meds:
+            hc_tbl.append([m["name"], f"{m.get('monthly_cost_usd', 0):,.2f}"])
+        elems.append(_table(hc_tbl, [3.0*inch, 3.0*inch]))
+    else:
+        elems.append(Paragraph("None listed", N))
+    elems.append(Spacer(1, 6))
+
+    elems.append(Paragraph("IV Medications", H3))
+    if iv_meds:
+        iv_tbl = [["Name", "Frequency", "Duration (days)"]]
+        for m in iv_meds:
+            iv_tbl.append([m["name"], m["frequency"], str(m.get("duration_days", ""))])
+        elems.append(_table(iv_tbl, [2.5*inch, 2.0*inch, 1.5*inch]))
     else:
         elems.append(Paragraph("None listed", N))
     elems.append(Spacer(1, 10))
@@ -1015,6 +1235,38 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
     elems.append(_table(cog_tbl, [2.6*inch, 1.4*inch, 1.0*inch, 1.0*inch]))
     elems.append(Spacer(1, 10))
 
+    therapy_details = packet.get("therapy_details", {})
+    therapy_det_tbl = [
+        ["PT Function", "PT Participation", "OT Function", "OT Participation", "ST Function", "ST Participation"],
+        [
+            therapy_details.get("pt_function_level", "unknown"),
+            therapy_details.get("pt_participation", "unknown"),
+            therapy_details.get("ot_function_level", "unknown"),
+            therapy_details.get("ot_participation", "unknown"),
+            therapy_details.get("st_function_level", "unknown"),
+            therapy_details.get("st_participation", "unknown"),
+        ],
+    ]
+    elems.append(_table(therapy_det_tbl, [1.1*inch, 1.1*inch, 1.1*inch, 1.1*inch, 1.1*inch, 1.1*inch]))
+    elems.append(Spacer(1, 6))
+
+    fall_tbl = [
+        ["Assistive Device", "Falls (last 3 months)", "Fall Injury", "Injury Details"],
+        [func["assistive_device"], str(func["falls_last_3_months"]), str(func["fall_injury"]), func["fall_injury_details"]],
+    ]
+    elems.append(_table(fall_tbl, [1.6*inch, 1.6*inch, 1.2*inch, 1.6*inch]))
+    elems.append(Spacer(1, 10))
+
+    # Cognition / Decision-making
+    dm = clin.get("decision_making", {})
+    dm_tbl = [
+        ["Capacity", "DPOA Present", "Decision Maker"],
+        [dm.get("capacity", "unknown"), str(dm.get("dpoa_present", False)), dm.get("decision_maker", "unknown")],
+    ]
+    elems.append(Paragraph("Decision-Making", H))
+    elems.append(_table(dm_tbl, [2.0*inch, 2.0*inch, 2.0*inch]))
+    elems.append(Spacer(1, 10))
+
     # Diet
     elems.append(Paragraph("Diet / Swallow / Feeding", H))
     diet_tbl = [
@@ -1029,6 +1281,66 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
     barriers = social.get("barriers", [])
     barrier_text = "None reported" if not barriers else ", ".join(barriers)
     elems.append(Paragraph(barrier_text, N))
+    elems.append(Spacer(1, 10))
+
+    social_tbl = [
+        ["Homeless", "Hoarding", "Caregiver Support", "Home Safety", "APS Open Case"],
+        [
+            str(social.get("homelessness", False)),
+            str(social.get("hoarding", False)),
+            social.get("caregiver_support", "unknown"),
+            str(social.get("home_safety_concerns", False)),
+            str(social.get("aps_open_case", False)),
+        ],
+    ]
+    elems.append(_table(social_tbl, [1.2*inch, 1.2*inch, 1.6*inch, 1.2*inch, 1.6*inch]))
+    elems.append(Spacer(1, 10))
+
+    # Oncology
+    onc = clin.get("oncology", {})
+    onc_tbl = [
+        ["History of Cancer", "Active Chemo", "Active Radiation", "Oncology Meds"],
+        [
+            str(onc.get("history_of_cancer", False)),
+            str(onc.get("active_chemo", False)),
+            str(onc.get("active_radiation", False)),
+            ", ".join(onc.get("oncology_medications", [])) or "none",
+        ],
+    ]
+    elems.append(Paragraph("Oncology", H))
+    elems.append(_table(onc_tbl, [1.4*inch, 1.4*inch, 1.4*inch, 1.8*inch]))
+    elems.append(Spacer(1, 10))
+
+    # Recent Surgical History
+    surg = clin.get("recent_surgical_history", {})
+    surg_tbl = [
+        ["Surgery <3 Years", "Procedure", "Years Ago"],
+        [str(surg.get("surgery_within_3_years", False)), surg.get("procedure", "none"), str(surg.get("years_ago", 0.0))],
+    ]
+    elems.append(Paragraph("Recent Surgical History", H))
+    elems.append(_table(surg_tbl, [1.6*inch, 2.6*inch, 1.8*inch]))
+    elems.append(Spacer(1, 10))
+
+    # DME
+    dme_list = clin.get("dme", [])
+    dme_text = "None listed" if not dme_list else ", ".join(dme_list)
+    elems.append(Paragraph("DME", H))
+    elems.append(Paragraph(dme_text, N))
+    elems.append(Spacer(1, 10))
+
+    # POLST / Code Status
+    polst = clin.get("polst", {})
+    polst_tbl = [
+        ["Code Status", "POLST Present", "Advance Directive", "Decision Maker"],
+        [
+            polst.get("code_status", "unknown"),
+            str(polst.get("polst_present", False)),
+            str(polst.get("advance_directive", False)),
+            polst.get("healthcare_decision_maker", "unknown"),
+        ],
+    ]
+    elems.append(Paragraph("POLST / Code Status", H))
+    elems.append(_table(polst_tbl, [1.5*inch, 1.5*inch, 1.5*inch, 1.5*inch]))
     elems.append(Spacer(1, 10))
 
     # Facility screen decision
@@ -1046,6 +1358,15 @@ def build_pdf(packet: Dict[str, Any], facility: Dict[str, Any], out_path: str) -
         ("FONTNAME", (0,1), (-1,1), "Helvetica-Bold"),
     ]))
     elems.append(t)
+    elems.append(Spacer(1, 10))
+
+    # Missing Information Questions
+    missing = clin.get("missing_information_questions", [])
+    elems.append(Paragraph("Missing Information Questions", H))
+    if not missing:
+        elems.append(Paragraph("None", N))
+    else:
+        elems.append(Paragraph(", ".join(missing), N))
 
     doc.build(elems)
 

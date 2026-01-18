@@ -766,6 +766,175 @@ document.addEventListener("DOMContentLoaded", () => {
   initIntegrationsSlider();
 });
 
+const pdfState = {
+  available: false,
+  reportId: null,
+  loaded: false,
+  doc: null,
+  pageNum: 1,
+  viewport: null,
+};
+
+const pdfColumn = document.getElementById("pdfColumn");
+const pdfCanvas = document.getElementById("pdfCanvas");
+const pdfHighlights = document.getElementById("pdfHighlights");
+const pdfStatus = document.getElementById("pdfStatus");
+const pdfPageLabel = document.getElementById("pdfPageLabel");
+const pdfPrev = document.getElementById("pdfPrev");
+const pdfNext = document.getElementById("pdfNext");
+
+function setPdfStatus(text) {
+  if (pdfStatus) pdfStatus.textContent = text;
+}
+
+function showPdfColumn() {
+  if (pdfColumn && pdfColumn.classList.contains("d-none")) {
+    pdfColumn.classList.remove("d-none");
+  }
+}
+
+async function loadPdfDocument(reportId) {
+  if (!window.pdfjsLib || !pdfCanvas) return null;
+  if (pdfState.loaded) return pdfState.doc;
+  setPdfStatus("Loading PDF…");
+  const res = await fetch(`/reports/${reportId}/pdf-url`);
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`PDF URL failed: ${msg}`);
+  }
+  const payload = await res.json();
+  if (!payload.url) throw new Error("Missing PDF URL");
+
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.js";
+  const loadingTask = window.pdfjsLib.getDocument(payload.url);
+  pdfState.doc = await loadingTask.promise;
+  pdfState.loaded = true;
+  pdfState.pageNum = 1;
+  return pdfState.doc;
+}
+
+async function renderPdfPage(pageNum) {
+  if (!pdfState.doc || !pdfCanvas) return;
+  const page = await pdfState.doc.getPage(pageNum);
+  const wrap = pdfCanvas.parentElement;
+  const baseViewport = page.getViewport({ scale: 1 });
+  const scale = wrap ? (wrap.clientWidth / baseViewport.width) : 1;
+  const viewport = page.getViewport({ scale });
+  const ctx = pdfCanvas.getContext("2d");
+  pdfCanvas.width = viewport.width;
+  pdfCanvas.height = viewport.height;
+  pdfCanvas.style.width = `${viewport.width}px`;
+  pdfCanvas.style.height = `${viewport.height}px`;
+  if (pdfHighlights) {
+    pdfHighlights.style.width = `${viewport.width}px`;
+    pdfHighlights.style.height = `${viewport.height}px`;
+  }
+  pdfState.viewport = viewport;
+  pdfState.pageNum = pageNum;
+  if (pdfPageLabel) pdfPageLabel.textContent = `Page ${pageNum} / ${pdfState.doc.numPages}`;
+  await page.render({ canvasContext: ctx, viewport }).promise;
+}
+
+function clearPdfHighlights() {
+  if (pdfHighlights) pdfHighlights.innerHTML = "";
+}
+
+function drawPdfHighlights(matches) {
+  if (!pdfHighlights || !pdfState.viewport) return;
+  clearPdfHighlights();
+  matches.forEach((match) => {
+    const bbox = match.bbox;
+    if (!bbox) return;
+    const left = bbox.left * pdfState.viewport.width;
+    const top = bbox.top * pdfState.viewport.height;
+    const width = bbox.width * pdfState.viewport.width;
+    const height = bbox.height * pdfState.viewport.height;
+    const div = document.createElement("div");
+    div.className = "pdf-highlight";
+    div.style.left = `${left}px`;
+    div.style.top = `${top}px`;
+    div.style.width = `${width}px`;
+    div.style.height = `${height}px`;
+    pdfHighlights.appendChild(div);
+  });
+}
+
+async function showEvidenceInPdf(quote, pageNum) {
+  if (!pdfState.reportId) return;
+  showPdfColumn();
+  const doc = await loadPdfDocument(pdfState.reportId);
+  if (!doc) return;
+  const page = pageNum || 1;
+  await renderPdfPage(page);
+  clearPdfHighlights();
+  if (!quote) {
+    setPdfStatus(`PDF ready · page ${page}`);
+    return;
+  }
+  setPdfStatus("Locating evidence…");
+  const params = new URLSearchParams({ quote });
+  if (pageNum) params.set("page", String(pageNum));
+  const res = await fetch(`/reports/${pdfState.reportId}/evidence?${params.toString()}`);
+  if (!res.ok) {
+    setPdfStatus("Evidence lookup failed");
+    return;
+  }
+  const payload = await res.json();
+  const matches = payload.matches || [];
+  if (!matches.length) {
+    setPdfStatus("Evidence not found on that page");
+    return;
+  }
+  const targetPage = matches[0].page_number || page;
+  if (targetPage !== page) {
+    await renderPdfPage(targetPage);
+  }
+  drawPdfHighlights(matches.filter(m => (m.page_number || page) === targetPage));
+  setPdfStatus(`Highlighted ${matches.length} match${matches.length === 1 ? "" : "es"}`);
+}
+
+function initPdfEvidence(data) {
+  const pdfInfo = data?.pdf || {};
+  if (!pdfInfo.available) return;
+  pdfState.available = true;
+  pdfState.reportId = pdfInfo.report_id;
+  showPdfColumn();
+  if (pdfInfo.textract_status && pdfInfo.textract_status !== "ready") {
+    setPdfStatus(`Textract: ${pdfInfo.textract_status}`);
+  } else {
+    setPdfStatus("Click a field to view evidence");
+  }
+}
+
+if (pdfPrev) {
+  pdfPrev.addEventListener("click", () => {
+    if (!pdfState.doc) return;
+    const next = Math.max(1, pdfState.pageNum - 1);
+    renderPdfPage(next).then(() => clearPdfHighlights());
+  });
+}
+
+if (pdfNext) {
+  pdfNext.addEventListener("click", () => {
+    if (!pdfState.doc) return;
+    const next = Math.min(pdfState.doc.numPages, pdfState.pageNum + 1);
+    renderPdfPage(next).then(() => clearPdfHighlights());
+  });
+}
+
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest(".evidence-link");
+  if (!btn || !pdfState.available) return;
+  const quote = btn.dataset.evidence || "";
+  const pageAttr = btn.dataset.page || "";
+  const pageNum = pageAttr ? Number(pageAttr) : null;
+  showEvidenceInPdf(quote, Number.isFinite(pageNum) ? pageNum : null).catch((err) => {
+    console.error("PDF evidence error", err);
+    setPdfStatus("Unable to render evidence");
+  });
+});
+
 const reportDataEl = document.getElementById("reportDataUrl");
 if (reportDataEl && result) {
   const url = reportDataEl.dataset.url;
@@ -784,6 +953,7 @@ if (reportDataEl && result) {
     .then((data) => {
       try {
         renderResult(data);
+        initPdfEvidence(data);
       } catch (err) {
         console.error("Report render failed", err);
         throw err;

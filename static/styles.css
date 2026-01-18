@@ -845,6 +845,43 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   font-weight: 600;
 }
 
+.report-layout {
+  align-items: flex-start;
+}
+
+.pdf-panel {
+  position: sticky;
+  top: 92px;
+}
+
+.pdf-canvas-wrap {
+  position: relative;
+  width: 100%;
+  background: #f8fafc;
+  border-radius: 12px;
+  border: 1px solid rgba(16, 20, 24, 0.12);
+  overflow: hidden;
+}
+
+#pdfCanvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pdf-highlights {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pdf-highlight {
+  position: absolute;
+  border: 2px solid rgba(234, 179, 8, 0.9);
+  background: rgba(234, 179, 8, 0.2);
+  border-radius: 4px;
+}
+
 @media print {
   .app-topbar,
   .app-hero,
