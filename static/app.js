@@ -449,8 +449,6 @@ function renderResult(data) {
           <div class="summary-title">Decision</div>
           <div class="summary-decision fw-semibold">${esc(decisionLabel(data.final_decision))}</div>
           <div class="summary-sub">${esc(data.one_sentence_summary || "")}</div>
-          <div class="small text-muted mt-1">Confidence: ${esc(confidenceLabel(data.confidence_0_1))}</div>
-          <div class="small text-muted">Indicates how certain the model is about this recommendation.</div>
         </div>
         <div class="summary-actions">
           <button class="btn btn-outline-secondary btn-sm" type="button" data-action="verify-insurance">Verify Insurance</button>
