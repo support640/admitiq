@@ -444,6 +444,9 @@ function renderResult(data) {
           <div class="small text-muted mt-1">Confidence: ${esc(data.confidence_0_1)}</div>
         </div>
         <div class="summary-actions">
+          <button class="btn btn-outline-secondary btn-sm" type="button" data-action="verify-insurance">Verify Insurance</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="accept-decline">Accept / Decline</button>
+          <button class="btn btn-outline-secondary btn-sm" type="button" data-action="send-to-pcc">Send to PCC</button>
           <button class="btn btn-outline-secondary btn-sm" type="button" onclick="window.print()">Print / Export</button>
         </div>
       </div>
@@ -766,6 +769,16 @@ document.addEventListener("DOMContentLoaded", () => {
   initIntegrationsSlider();
 });
 
+function updateDecisionDisplay(label) {
+  const node = document.querySelector(".summary-decision");
+  if (node) node.textContent = label;
+}
+
+const decisionModalEl = document.getElementById("decisionModal");
+const decisionModal = decisionModalEl && window.bootstrap
+  ? new window.bootstrap.Modal(decisionModalEl)
+  : null;
+
 const pdfState = {
   available: false,
   reportId: null,
@@ -924,6 +937,22 @@ if (pdfNext) {
 }
 
 document.addEventListener("click", (event) => {
+  const actionBtn = event.target.closest("[data-action]");
+  if (actionBtn) {
+    const action = actionBtn.dataset.action;
+    if (action === "accept-decline") {
+      if (decisionModal) decisionModal.show();
+      return;
+    }
+  }
+  const decisionBtn = event.target.closest("[data-decision]");
+  if (decisionBtn) {
+    const decision = decisionBtn.dataset.decision;
+    if (decision === "accept") updateDecisionDisplay("Accept");
+    if (decision === "decline") updateDecisionDisplay("Decline");
+    if (decisionModal) decisionModal.hide();
+    return;
+  }
   const btn = event.target.closest(".evidence-link");
   if (!btn || !pdfState.available) return;
   const quote = btn.dataset.evidence || "";
