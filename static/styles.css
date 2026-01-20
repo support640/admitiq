@@ -849,9 +849,13 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   align-items: flex-start;
 }
 
-.pdf-panel {
+#pdfColumn {
   position: sticky;
   top: 92px;
+  align-self: flex-start;
+}
+
+.pdf-panel {
   max-height: calc(100vh - 120px);
   display: flex;
   flex-direction: column;
