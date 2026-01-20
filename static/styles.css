@@ -852,6 +852,16 @@ h1, h2, h3, h4, h5, h6, .brand-title {
 .pdf-panel {
   position: sticky;
   top: 92px;
+  max-height: calc(100vh - 120px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pdf-panel .card-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .pdf-canvas-wrap {
@@ -860,7 +870,8 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   background: #f8fafc;
   border-radius: 12px;
   border: 1px solid rgba(16, 20, 24, 0.12);
-  overflow: hidden;
+  overflow: auto;
+  flex: 1 1 auto;
 }
 
 #pdfCanvas {
