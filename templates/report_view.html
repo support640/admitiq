@@ -37,38 +37,44 @@
   </header>
 
   <main class="container app-shell">
-    <div id="errorBox" class="d-none alert alert-danger mt-3"></div>
-    <div class="row g-4 report-layout">
-      <div class="col-lg-7" id="reportColumn">
-        <div id="result">
-          <div class="result-placeholder">Loading report…</div>
+    {% if error_message %}
+    <div class="alert alert-danger mt-3">{{ error_message }}</div>
+    {% else %}
+      <div id="errorBox" class="d-none alert alert-danger mt-3"></div>
+      <div class="row g-4 report-layout">
+        <div class="col-lg-7" id="reportColumn">
+          <div id="result">
+            <div class="result-placeholder">Loading report…</div>
+          </div>
         </div>
-      </div>
-      <div class="col-lg-5 d-none" id="pdfColumn">
-        <div class="card shadow-sm border-0 pdf-panel">
-          <div class="card-body p-3">
-            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-              <div>
-                <div class="panel-title mb-1">Evidence PDF</div>
-                <div class="text-muted small" id="pdfStatus">Loading…</div>
+        <div class="col-lg-5 d-none" id="pdfColumn">
+          <div class="card shadow-sm border-0 pdf-panel">
+            <div class="card-body p-3">
+              <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <div>
+                  <div class="panel-title mb-1">Evidence PDF</div>
+                  <div class="text-muted small" id="pdfStatus">Loading…</div>
+                </div>
+                <div class="btn-group btn-group-sm" role="group" aria-label="PDF controls">
+                  <button class="btn btn-outline-secondary" type="button" id="pdfPrev">Prev</button>
+                  <button class="btn btn-outline-secondary" type="button" id="pdfNext">Next</button>
+                </div>
               </div>
-              <div class="btn-group btn-group-sm" role="group" aria-label="PDF controls">
-                <button class="btn btn-outline-secondary" type="button" id="pdfPrev">Prev</button>
-                <button class="btn btn-outline-secondary" type="button" id="pdfNext">Next</button>
+              <div class="pdf-canvas-wrap">
+                <canvas id="pdfCanvas"></canvas>
+                <div id="pdfHighlights" class="pdf-highlights"></div>
               </div>
+              <div class="text-muted small mt-2" id="pdfPageLabel">Page 1</div>
             </div>
-            <div class="pdf-canvas-wrap">
-              <canvas id="pdfCanvas"></canvas>
-              <div id="pdfHighlights" class="pdf-highlights"></div>
-            </div>
-            <div class="text-muted small mt-2" id="pdfPageLabel">Page 1</div>
           </div>
         </div>
       </div>
-    </div>
+    {% endif %}
   </main>
 
+  {% if not error_message %}
   <div id="reportDataUrl" data-url="/reports/{{ report_id }}" data-report-id="{{ report_id }}"></div>
+  {% endif %}
   <div class="modal fade" id="decisionModal" tabindex="-1" aria-labelledby="decisionModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">

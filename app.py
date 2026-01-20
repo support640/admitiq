@@ -4546,9 +4546,49 @@ def report_view(report_id: int):
         return jsonify({"error": "Organization not set"}), 400
     report = fetch_report_for_org(report_id, org_id)
     if not report:
-        return jsonify({"error": "Report not found"}), 404
+        return render_template(
+            "report_view.html",
+            report_id=report_id,
+            error_message="Report not found.",
+        ), 404
     log_audit(current_user_email(), "report_view_page", report_id=report_id)
     return render_template("report_view.html", report_id=report_id)
+
+@app.errorhandler(400)
+def bad_request_error(error):
+    return render_template(
+        "error.html",
+        status_code=400,
+        title="Bad request",
+        message="That request could not be processed.",
+    ), 400
+
+@app.errorhandler(403)
+def forbidden_error(error):
+    return render_template(
+        "error.html",
+        status_code=403,
+        title="Access denied",
+        message="You do not have permission to view this page.",
+    ), 403
+
+@app.errorhandler(404)
+def not_found_error(error):
+    return render_template(
+        "error.html",
+        status_code=404,
+        title="Page not found",
+        message="The page you are looking for does not exist.",
+    ), 404
+
+@app.errorhandler(500)
+def internal_error(error):
+    return render_template(
+        "error.html",
+        status_code=500,
+        title="Something went wrong",
+        message="An unexpected error occurred. Please try again.",
+    ), 500
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
