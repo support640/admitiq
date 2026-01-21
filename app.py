@@ -644,7 +644,6 @@ def backfill_user_facilities() -> None:
                     session.add(UserFacility(user_id=user.id, facility_id=facility.id))
             session.commit()
 
-backfill_user_facilities()
 
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
@@ -736,6 +735,8 @@ def fetch_facility_for_org(facility_id: int, org_id: int) -> Facility | None:
     with SessionLocal() as session:
         stmt = select(Facility).where(Facility.id == facility_id, Facility.org_id == org_id)
         return session.execute(stmt).scalar_one_or_none()
+
+backfill_user_facilities()
 
 def fetch_facility_settings(facility_id: int) -> FacilitySettings | None:
     with SessionLocal() as session:
