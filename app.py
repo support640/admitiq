@@ -15,7 +15,7 @@ from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import create_engine, Column, Integer, String, Text, select, text, inspect, func
+from sqlalchemy import create_engine, Column, Integer, String, Text, Float, select, text, inspect, func, delete
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
 import requests
@@ -180,19 +180,11 @@ def normalize_s3_bucket(value: str) -> str:
             return parts[1]
     return raw
 
-def max_oxygen_lpm() -> float:
-    return float(
-        FACILITY_CONFIG
-        .get("capabilities", {})
-        .get("max_oxygen_lpm_nc", 5.0) 
-    )
+def max_oxygen_lpm(facility_id: int | None = None) -> float:
+    return float(get_facility_settings(facility_id).get("max_oxygen_lpm_nc", 5.0))
 
-def high_cost_threshold() -> float:
-    return float(
-        FACILITY_CONFIG
-        .get("financial", {})
-        .get("high_cost_threshold_monthly_usd", HIGH_COST_THRESHOLD_MONTHLY_USD)
-    )
+def high_cost_threshold(facility_id: int | None = None) -> float:
+    return float(get_facility_settings(facility_id).get("high_cost_threshold_monthly_usd", HIGH_COST_THRESHOLD_MONTHLY_USD))
 
 FACILITY_CONFIG = load_facility_config()
 S3_BUCKET = normalize_s3_bucket(S3_BUCKET)
@@ -355,6 +347,22 @@ class Facility(Base):
     status = Column(String, nullable=False, default="active")
     created_at = Column(Integer, nullable=False)
 
+class FacilitySettings(Base):
+    __tablename__ = "facility_settings"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    facility_id = Column(Integer, nullable=False, index=True)
+    address = Column(String, nullable=True)
+    max_oxygen_lpm_nc = Column(Float, nullable=True)
+    max_miles = Column(Float, nullable=True)
+    high_cost_threshold_monthly_usd = Column(Float, nullable=True)
+    updated_at = Column(Integer, nullable=False)
+
+class UserFacility(Base):
+    __tablename__ = "user_facilities"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    facility_id = Column(Integer, nullable=False, index=True)
+
 class Organization(Base):
     __tablename__ = "organizations"
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -458,12 +466,66 @@ ensure_table(
     "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
 )
 ensure_table(
+    """
+    CREATE TABLE IF NOT EXISTS facility_settings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        facility_id INTEGER NOT NULL,
+        address TEXT,
+        max_oxygen_lpm_nc REAL,
+        max_miles REAL,
+        high_cost_threshold_monthly_usd REAL,
+        updated_at INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS facility_settings (
+        id SERIAL PRIMARY KEY,
+        facility_id INTEGER NOT NULL,
+        address TEXT,
+        max_oxygen_lpm_nc DOUBLE PRECISION,
+        max_miles DOUBLE PRECISION,
+        high_cost_threshold_monthly_usd DOUBLE PRECISION,
+        updated_at INTEGER NOT NULL
+    )
+    """,
+)
+ensure_table(
+    """
+    CREATE TABLE IF NOT EXISTS user_facilities (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        facility_id INTEGER NOT NULL,
+        UNIQUE(user_id, facility_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_facilities (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        facility_id INTEGER NOT NULL,
+        UNIQUE(user_id, facility_id)
+    )
+    """,
+)
+ensure_table(
     "CREATE INDEX IF NOT EXISTS idx_facilities_org ON facilities(org_id)",
     "CREATE INDEX IF NOT EXISTS idx_facilities_org ON facilities(org_id)",
 )
 ensure_table(
     "CREATE INDEX IF NOT EXISTS idx_reports_facility ON reports(facility_id)",
     "CREATE INDEX IF NOT EXISTS idx_reports_facility ON reports(facility_id)",
+)
+ensure_table(
+    "CREATE INDEX IF NOT EXISTS idx_facility_settings_facility ON facility_settings(facility_id)",
+    "CREATE INDEX IF NOT EXISTS idx_facility_settings_facility ON facility_settings(facility_id)",
+)
+ensure_table(
+    "CREATE INDEX IF NOT EXISTS idx_user_facilities_user ON user_facilities(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_user_facilities_user ON user_facilities(user_id)",
+)
+ensure_table(
+    "CREATE INDEX IF NOT EXISTS idx_user_facilities_facility ON user_facilities(facility_id)",
+    "CREATE INDEX IF NOT EXISTS idx_user_facilities_facility ON user_facilities(facility_id)",
 )
 
 def get_or_create_org(name: str, status: str | None = None) -> Organization:
@@ -552,14 +614,37 @@ def backfill_facility_scopes() -> None:
         orgs = list(session.execute(select(Organization)).scalars().all())
     for org in orgs:
         default_facility = get_or_create_default_facility(org.id)
-        with SessionLocal() as session:
-            session.execute(
-                text("UPDATE reports SET facility_id = :facility_id WHERE org_id = :org_id AND facility_id IS NULL"),
-                {"facility_id": default_facility.id, "org_id": org.id}
-            )
-            session.commit()
+    with SessionLocal() as session:
+        session.execute(
+            text("UPDATE reports SET facility_id = :facility_id WHERE org_id = :org_id AND facility_id IS NULL"),
+            {"facility_id": default_facility.id, "org_id": org.id}
+        )
+        session.commit()
 
 backfill_facility_scopes()
+
+def backfill_user_facilities() -> None:
+    with SessionLocal() as session:
+        users = list(session.execute(select(User).where(User.org_id.isnot(None))).scalars().all())
+    for user in users:
+        if not user.org_id:
+            continue
+        facilities = fetch_facilities_for_org(user.org_id)
+        if not facilities:
+            continue
+        with SessionLocal() as session:
+            for facility in facilities:
+                exists = session.execute(
+                    select(UserFacility).where(
+                        UserFacility.user_id == user.id,
+                        UserFacility.facility_id == facility.id
+                    )
+                ).scalar_one_or_none()
+                if not exists:
+                    session.add(UserFacility(user_id=user.id, facility_id=facility.id))
+            session.commit()
+
+backfill_user_facilities()
 
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
@@ -631,6 +716,14 @@ def fetch_report_for_org(report_id: int, org_id: int) -> Report | None:
         )
         return session.execute(stmt).scalar_one_or_none()
 
+def can_access_report(report: Report | None, user_email: str, org_id: int | None) -> bool:
+    if not report or not org_id:
+        return False
+    allowed = resolve_user_facility_access(user_email, org_id)
+    if allowed is None:
+        return True
+    return report.facility_id in allowed
+
 def fetch_facilities_for_org(org_id: int, include_inactive: bool = False) -> list[Facility]:
     with SessionLocal() as session:
         stmt = select(Facility).where(Facility.org_id == org_id)
@@ -644,6 +737,53 @@ def fetch_facility_for_org(facility_id: int, org_id: int) -> Facility | None:
         stmt = select(Facility).where(Facility.id == facility_id, Facility.org_id == org_id)
         return session.execute(stmt).scalar_one_or_none()
 
+def fetch_facility_settings(facility_id: int) -> FacilitySettings | None:
+    with SessionLocal() as session:
+        stmt = select(FacilitySettings).where(FacilitySettings.facility_id == facility_id)
+        return session.execute(stmt).scalar_one_or_none()
+
+def save_facility_settings(facility_id: int, payload: dict[str, Any]) -> None:
+    now_ts = int(time.time())
+    with SessionLocal() as session:
+        settings = session.execute(
+            select(FacilitySettings).where(FacilitySettings.facility_id == facility_id)
+        ).scalar_one_or_none()
+        if settings:
+            settings.address = payload.get("address")
+            settings.max_oxygen_lpm_nc = payload.get("max_oxygen_lpm_nc")
+            settings.max_miles = payload.get("max_miles")
+            settings.high_cost_threshold_monthly_usd = payload.get("high_cost_threshold_monthly_usd")
+            settings.updated_at = now_ts
+        else:
+            settings = FacilitySettings(
+                facility_id=facility_id,
+                address=payload.get("address"),
+                max_oxygen_lpm_nc=payload.get("max_oxygen_lpm_nc"),
+                max_miles=payload.get("max_miles"),
+                high_cost_threshold_monthly_usd=payload.get("high_cost_threshold_monthly_usd"),
+                updated_at=now_ts,
+            )
+            session.add(settings)
+        session.commit()
+
+def fetch_user_facility_ids(user_id: int) -> list[int]:
+    with SessionLocal() as session:
+        rows = session.execute(
+            select(UserFacility.facility_id).where(UserFacility.user_id == user_id)
+        ).all()
+        return [row[0] for row in rows]
+
+def resolve_user_facility_access(user_email: str, org_id: int | None) -> list[int] | None:
+    if is_global_admin():
+        return None
+    role = current_user_role()
+    if role == "admin":
+        return None
+    user = fetch_user_by_email(user_email)
+    if not user or not org_id:
+        return []
+    return fetch_user_facility_ids(user.id)
+
 def resolve_facility_id(org_id: int | None, raw_id: str | None) -> int | None:
     if not org_id:
         return None
@@ -655,6 +795,34 @@ def resolve_facility_id(org_id: int | None, raw_id: str | None) -> int | None:
     if not facilities:
         return None
     return facilities[0].id
+
+def user_can_access_facility(user_email: str, org_id: int | None, facility_id: int | None) -> bool:
+    if not facility_id:
+        return False
+    allowed = resolve_user_facility_access(user_email, org_id)
+    if allowed is None:
+        return True
+    return facility_id in allowed
+
+def assign_user_to_facilities(user_id: int, org_id: int, facility_ids: list[int] | None = None) -> None:
+    if not org_id:
+        return
+    if facility_ids is None:
+        facilities = fetch_facilities_for_org(org_id)
+        facility_ids = [fac.id for fac in facilities]
+    if not facility_ids:
+        return
+    with SessionLocal() as session:
+        for facility_id in facility_ids:
+            exists = session.execute(
+                select(UserFacility).where(
+                    UserFacility.user_id == user_id,
+                    UserFacility.facility_id == facility_id
+                )
+            ).scalar_one_or_none()
+            if not exists:
+                session.add(UserFacility(user_id=user_id, facility_id=facility_id))
+        session.commit()
 
 def normalize_email(value: str) -> str:
     return (value or "").strip().lower()
@@ -715,13 +883,41 @@ def create_user(
         session.add(user)
         session.commit()
         session.refresh(user)
-        return user
+    if org_id and not is_global_admin:
+        assign_user_to_facilities(user.id, org_id)
+    return user
 
-def facility_address():
-    return FACILITY_CONFIG.get("address", "")
+def get_facility_settings(facility_id: int | None) -> dict[str, Any]:
+    defaults = {
+        "address": FACILITY_CONFIG.get("address", ""),
+        "max_oxygen_lpm_nc": FACILITY_CONFIG.get("capabilities", {}).get("max_oxygen_lpm_nc", 5.0),
+        "max_miles": FACILITY_CONFIG.get("geo", {}).get("max_miles", 20),
+        "high_cost_threshold_monthly_usd": FACILITY_CONFIG.get("financial", {}).get(
+            "high_cost_threshold_monthly_usd", HIGH_COST_THRESHOLD_MONTHLY_USD
+        ),
+    }
+    if not facility_id:
+        return defaults
+    with SessionLocal() as session:
+        settings = session.execute(
+            select(FacilitySettings).where(FacilitySettings.facility_id == facility_id)
+        ).scalar_one_or_none()
+        if not settings:
+            return defaults
+        return {
+            "address": settings.address or defaults["address"],
+            "max_oxygen_lpm_nc": settings.max_oxygen_lpm_nc if settings.max_oxygen_lpm_nc is not None else defaults["max_oxygen_lpm_nc"],
+            "max_miles": settings.max_miles if settings.max_miles is not None else defaults["max_miles"],
+            "high_cost_threshold_monthly_usd": settings.high_cost_threshold_monthly_usd
+            if settings.high_cost_threshold_monthly_usd is not None
+            else defaults["high_cost_threshold_monthly_usd"],
+        }
 
-def max_distance_miles():
-    return float(FACILITY_CONFIG.get("geo", {}).get("max_miles", 20))
+def facility_address(facility_id: int | None = None) -> str:
+    return get_facility_settings(facility_id).get("address", "")
+
+def max_distance_miles(facility_id: int | None = None) -> float:
+    return float(get_facility_settings(facility_id).get("max_miles", 20))
 
 def login_required(view_func):
     @wraps(view_func)
@@ -2921,7 +3117,7 @@ def estimate_med_costs_with_serpapi(meds: list[dict[str, Any]]) -> dict[str, dic
             results[key] = est
     return results
 
-def apply_med_cost_flags(data: dict) -> None:
+def apply_med_cost_flags(data: dict, facility_id: int | None = None) -> None:
     meds = data.get("medications", []) or []
     if not meds:
         data["med_cost_status"] = "unknown"
@@ -2953,7 +3149,7 @@ def apply_med_cost_flags(data: dict) -> None:
         rationale = est["rationale"]
 
         # Flagging rule: anything > threshold/mo => high
-        if high >= high_cost_threshold():
+        if high >= high_cost_threshold(facility_id):
             m["high_cost_risk"] = "high"
             high_cost_found = True
         else:
@@ -2968,14 +3164,14 @@ def apply_med_cost_flags(data: dict) -> None:
     # reflect whether costs were "provided" (they weren’t—this is estimated)
     data["med_cost_status"] = "unknown"
 
-def derive_risks_and_decision(data: dict) -> dict:
-    max_distance = max_distance_miles()
+def derive_risks_and_decision(data: dict, facility_id: int | None = None) -> dict:
+    max_distance = max_distance_miles(facility_id)
     red_flags = []
     hard_stops = []
 
     distance_status = "unknown"
     address_raw = (data.get("address", {}) or {}).get("raw", "")
-    fac_addr = facility_address()
+    fac_addr = facility_address(facility_id)
 
     if address_raw and fac_addr:
         pat = geocode_address(address_raw)
@@ -3006,8 +3202,8 @@ def derive_risks_and_decision(data: dict) -> dict:
         if lpm_val is None:
             red_flags.append("Oxygen use indicated but LPM is unclear.")
         else:
-            if lpm_val > max_oxygen_lpm():
-                hard_stops.append(f"Oxygen requirement appears > {max_oxygen_lpm()} LPM (facility limit).")
+            if lpm_val > max_oxygen_lpm(facility_id):
+                hard_stops.append(f"Oxygen requirement appears > {max_oxygen_lpm(facility_id)} LPM (facility limit).")
             elif method and method != "unknown" and "nasal" not in method and "nc" not in method:
                 red_flags.append(f"Oxygen delivery method is '{oxy.get('delivery_method')}', verify facility capability.")
     elif uses_o2 in ("unknown", ""):
@@ -3157,7 +3353,7 @@ def derive_risks_and_decision(data: dict) -> dict:
     any_high_cost = any(m.get("high_cost_risk") == "high" for m in meds)
     any_high_complex = any(m.get("complexity") == "high" for m in meds)
     if any_high_cost:
-        red_flags.append(f"Medication estimated monthly cost exceeds ${high_cost_threshold():,.0f} (verify pricing/coverage).")
+        red_flags.append(f"Medication estimated monthly cost exceeds ${high_cost_threshold(facility_id):,.0f} (verify pricing/coverage).")
     if any_high_complex:
         red_flags.append("High medication complexity flagged (admin burden/monitoring).")
 
@@ -3235,7 +3431,7 @@ def derive_risks_and_decision(data: dict) -> dict:
     if hard_stops:
         reasons.extend(hard_stops)
     if any_high_cost:
-        reasons.append(f"At least one medication estimated > ${high_cost_threshold():,.0f}/month; must verify contract/coverage.")
+        reasons.append(f"At least one medication estimated > ${high_cost_threshold(facility_id):,.0f}/month; must verify contract/coverage.")
     if has_medicaid:
         reasons.append("Medicaid present; higher long-term stay probability.")
     if has_medicare and qual_status == "no":
@@ -3395,12 +3591,16 @@ def run_analysis_job(
         page_count = get_pdf_page_count(pdf_bytes)
 
         update_job(job_id, progress=18, message="Extracting structured data")
+        facility = fetch_facility_for_org(facility_id, org_id) if org_id and facility_id else None
+        facility_settings = get_facility_settings(facility_id)
         facility_profile = (
-            f"Single SNF. Hard oxygen limit: max {max_oxygen_lpm()} LPM via nasal cannula. "
+            f"Facility: {(facility.name if facility else 'Unknown')}.\n"
+            f"Address: {facility_settings.get('address', '') or 'unknown'}.\n"
+            f"Hard oxygen limit: max {max_oxygen_lpm(facility_id)} LPM via nasal cannula.\n"
             "Distance evaluation not implemented yet; still extract patient address. "
             "Primary diagnosis MUST be the reason for CURRENT hospitalization (not PMH). "
             "Extract exact payers from 'Primary Visit Coverage' and 'Secondary Visit Coverage' (or equivalent). "
-            f"Medication high-cost rule: flag meds if estimated monthly cost exceeds ${high_cost_threshold():,.0f}/month; "
+            f"Medication high-cost rule: flag meds if estimated monthly cost exceeds ${high_cost_threshold(facility_id):,.0f}/month; "
             "costs are estimates and require manual verification."
         )
 
@@ -3509,18 +3709,18 @@ def run_analysis_job(
         apply_evidence_page_map(data, pdf_bytes)
 
         update_job(job_id, progress=75, message="Estimating medication costs")
-        apply_med_cost_flags(data)
+        apply_med_cost_flags(data, facility_id)
 
         update_job(job_id, progress=90, message="Deriving decision memo")
-        derived = derive_risks_and_decision(data)
+        derived = derive_risks_and_decision(data, facility_id)
         data.update({
             "final_decision": derived["final_decision"],
             "final_score_0_100": derived["final_score_0_100"],
             "policy_reasons": derived["policy_reasons"],
             "derived": derived["derived"],
             "section_layout": SECTION_LAYOUT,
-            "max_oxygen_lpm": max_oxygen_lpm(),
-            "high_cost_threshold_monthly_usd": high_cost_threshold()
+            "max_oxygen_lpm": max_oxygen_lpm(facility_id),
+            "high_cost_threshold_monthly_usd": high_cost_threshold(facility_id)
         })
 
         report_id = save_report(
@@ -3597,13 +3797,20 @@ def index():
         if raw_facility_id.isdigit():
             selected_facility_id = int(raw_facility_id)
         facilities = fetch_facilities_for_org(org_id, include_inactive=True)
+        allowed_facility_ids = resolve_user_facility_access(current_user_email(), org_id)
+        if allowed_facility_ids is not None:
+            facilities = [fac for fac in facilities if fac.id in allowed_facility_ids]
         facility_map = {fac.id: fac for fac in facilities}
+        if selected_facility_id and selected_facility_id not in facility_map:
+            selected_facility_id = None
         rows = fetch_reports_for_org(org_id)
 
         decision_counts = {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0}
         facility_counts: dict[int, dict[str, int]] = {}
 
         for report in rows:
+            if allowed_facility_ids is not None and report.facility_id not in allowed_facility_ids:
+                continue
             try:
                 payload = json.loads(report.report_json)
             except json.JSONDecodeError:
@@ -3758,6 +3965,15 @@ def analyze():
     if not pdf_bytes.startswith(b"%PDF"):
         return jsonify({"error": "Invalid PDF file."}), 400
 
+    org_id = current_user_org_id()
+    facility_id = resolve_facility_id(org_id, request.form.get("facility_id"))
+    if org_id and not facility_id:
+        return jsonify({"error": "No active facilities available"}), 400
+    if org_id and facility_id and not user_can_access_facility(current_user_email(), org_id, facility_id):
+        return jsonify({"error": "Facility access denied"}), 403
+
+    facility = fetch_facility_for_org(facility_id, org_id) if org_id and facility_id else None
+    facility_settings = get_facility_settings(facility_id)
     uploaded = client.files.create(
         file=(safe_name, BytesIO(pdf_bytes), "application/pdf"),
         purpose="user_data"
@@ -3766,11 +3982,13 @@ def analyze():
     page_count = get_pdf_page_count(pdf_bytes)
 
     facility_profile = (
-        f"Single SNF. Hard oxygen limit: max {max_oxygen_lpm()} LPM via nasal cannula. "
+        f"Facility: {(facility.name if facility else 'Unknown')}.\n"
+        f"Address: {facility_settings.get('address', '') or 'unknown'}.\n"
+        f"Hard oxygen limit: max {max_oxygen_lpm(facility_id)} LPM via nasal cannula.\n"
         "Distance evaluation not implemented yet; still extract patient address. "
         "Primary diagnosis MUST be the reason for CURRENT hospitalization (not PMH). "
         "Extract exact payers from 'Primary Visit Coverage' and 'Secondary Visit Coverage' (or equivalent). "
-        f"Medication high-cost rule: flag meds if estimated monthly cost exceeds ${high_cost_threshold():,.0f}/month; "
+        f"Medication high-cost rule: flag meds if estimated monthly cost exceeds ${high_cost_threshold(facility_id):,.0f}/month; "
         "costs are estimates and require manual verification."
     )
 
@@ -3882,21 +4100,21 @@ def analyze():
 
     # Step 2: ChatGPT-based monthly cost estimate + deterministic >$3500 flag
     try:
-        apply_med_cost_flags(data)
+        apply_med_cost_flags(data, facility_id)
     except Exception as e:
         app.logger.exception("Medication cost estimation failed")
         return jsonify({"error": "Medication cost estimation failed", "details": str(e)}), 502
 
     # Decision framework
-    derived = derive_risks_and_decision(data)
+    derived = derive_risks_and_decision(data, facility_id)
     data.update({
         "final_decision": derived["final_decision"],
         "final_score_0_100": derived["final_score_0_100"],
         "policy_reasons": derived["policy_reasons"],
         "derived": derived["derived"],
         "section_layout": SECTION_LAYOUT,
-        "max_oxygen_lpm": max_oxygen_lpm(),
-        "high_cost_threshold_monthly_usd": high_cost_threshold()
+        "max_oxygen_lpm": max_oxygen_lpm(facility_id),
+        "high_cost_threshold_monthly_usd": high_cost_threshold(facility_id)
     })
 
     return jsonify(scrub_nonfinite(data))
@@ -3926,6 +4144,8 @@ def analyze_start():
     facility_id = resolve_facility_id(org_id, request.form.get("facility_id"))
     if org_id and not facility_id:
         return jsonify({"error": "No active facilities available"}), 400
+    if org_id and facility_id and not user_can_access_facility(current_user_email(), org_id, facility_id):
+        return jsonify({"error": "Facility access denied"}), 403
 
     job_id = uuid4().hex
     create_job(job_id, current_user_email(), org_id)
@@ -4299,6 +4519,8 @@ def admin_users():
                     if password:
                         existing.password_hash = generate_password_hash(password)
                     session_db.commit()
+                    if existing.org_id and not existing.is_global_admin:
+                        assign_user_to_facilities(existing.id, existing.org_id)
                     message = "User updated."
                 else:
                     user = User(
@@ -4315,6 +4537,8 @@ def admin_users():
                     )
                     session_db.add(user)
                     session_db.commit()
+                    if user.org_id and not user.is_global_admin:
+                        assign_user_to_facilities(user.id, user.org_id)
                     message = "User created."
             log_audit(current_user_email(), "admin_user_upsert", meta={"email": email, "role": role, "org": org.name})
 
@@ -4399,6 +4623,11 @@ def org_facilities_create():
         )
         session_db.add(facility)
         session_db.commit()
+        session_db.refresh(facility)
+        users = session_db.execute(select(User).where(User.org_id == org_id)).scalars().all()
+        for user in users:
+            session_db.add(UserFacility(user_id=user.id, facility_id=facility.id))
+        session_db.commit()
     log_audit(current_user_email(), "facility_created", meta={"name": name}, org_id=org_id)
     return redirect(url_for("org_facilities", message="Facility added."))
 
@@ -4424,6 +4653,78 @@ def org_facility_status(facility_id: int):
         session_db.commit()
     log_audit(current_user_email(), "facility_status_update", meta={"facility_id": facility_id, "status": status}, org_id=org_id)
     return redirect(url_for("org_facilities", message="Facility updated."))
+
+@app.get("/org/users")
+@login_required
+@role_required("admin")
+def org_users():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        users = session_db.execute(
+            select(User).where(User.org_id == org_id).order_by(User.name.asc())
+        ).scalars().all()
+        facilities = session_db.execute(
+            select(Facility).where(Facility.org_id == org_id).order_by(Facility.name.asc())
+        ).scalars().all()
+        facility_ids = [f.id for f in facilities]
+        facility_map = {f.id: f for f in facilities}
+        user_facility_map: dict[int, set[int]] = {}
+        if facility_ids:
+            rows = session_db.execute(
+                select(UserFacility).where(UserFacility.facility_id.in_(facility_ids))
+            ).scalars().all()
+            for row in rows:
+                user_facility_map.setdefault(row.user_id, set()).add(row.facility_id)
+    return render_template(
+        "org_users.html",
+        users=users,
+        facilities=facilities,
+        facility_map=facility_map,
+        user_facility_map=user_facility_map,
+        message=request.args.get("message"),
+        error=request.args.get("error"),
+        user=session.get("user"),
+    )
+
+@app.post("/org/users/<int:user_id>/facilities")
+@login_required
+@role_required("admin")
+def org_user_facilities_update(user_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        user = session_db.get(User, user_id)
+        if not user or user.org_id != org_id:
+            return jsonify({"error": "User not found"}), 404
+        facilities = session_db.execute(
+            select(Facility).where(Facility.org_id == org_id)
+        ).scalars().all()
+        facility_ids = {f.id for f in facilities}
+        selected_ids = []
+        for raw in request.form.getlist("facility_ids"):
+            if raw.isdigit():
+                val = int(raw)
+                if val in facility_ids:
+                    selected_ids.append(val)
+        if facility_ids:
+            session_db.execute(
+                delete(UserFacility).where(
+                    UserFacility.user_id == user_id,
+                    UserFacility.facility_id.in_(facility_ids)
+                )
+            )
+        for facility_id in selected_ids:
+            session_db.add(UserFacility(user_id=user_id, facility_id=facility_id))
+        session_db.commit()
+    log_audit(current_user_email(), "user_facilities_updated", meta={"user_id": user_id, "facility_ids": selected_ids})
+    return redirect(url_for("org_users", message="User access updated."))
 
 @app.get("/audit-logs")
 @login_required
@@ -4555,6 +4856,19 @@ def approve_org_user(user_id: int):
             return jsonify({"error": "User not found"}), 404
         user.status = "active"
         session_db.commit()
+    facilities = fetch_facilities_for_org(org_id)
+    if facilities:
+        with SessionLocal() as session_db:
+            for facility in facilities:
+                exists = session_db.execute(
+                    select(UserFacility).where(
+                        UserFacility.user_id == user_id,
+                        UserFacility.facility_id == facility.id
+                    )
+                ).scalar_one_or_none()
+                if not exists:
+                    session_db.add(UserFacility(user_id=user_id, facility_id=facility.id))
+            session_db.commit()
     log_audit(current_user_email(), "user_approved", meta={"user_id": user_id})
     return redirect(url_for("org_user_approvals"))
 
@@ -4583,36 +4897,53 @@ def reject_org_user(user_id: int):
 def settings():
     if is_global_admin():
         return jsonify({"error": "Insufficient permissions"}), 403
-    global FACILITY_CONFIG
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    facilities = fetch_facilities_for_org(org_id)
+    if not facilities:
+        return jsonify({"error": "No facilities configured"}), 400
+    return redirect(url_for("facility_settings", facility_id=facilities[0].id))
+
+@app.route("/org/facilities/<int:facility_id>/settings", methods=["GET", "POST"])
+@login_required
+@role_required("admin")
+@reauth_required
+def facility_settings(facility_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    facility = fetch_facility_for_org(facility_id, org_id)
+    if not facility:
+        return jsonify({"error": "Facility not found"}), 404
+
     message = ""
     error = ""
     if request.method == "POST":
         try:
-            cfg = load_facility_config()
-            cfg.setdefault("capabilities", {})
-            cfg.setdefault("geo", {})
-            cfg.setdefault("financial", {})
-
-            cfg["address"] = (request.form.get("address") or "").strip()
-            cfg["capabilities"]["max_oxygen_lpm_nc"] = float(request.form.get("max_oxygen_lpm_nc") or 0)
-            cfg["geo"]["max_miles"] = float(request.form.get("max_miles") or 0)
-            cfg["financial"]["high_cost_threshold_monthly_usd"] = float(
-                request.form.get("high_cost_threshold_monthly_usd") or high_cost_threshold()
-            )
-
-            save_facility_config(cfg)
-            FACILITY_CONFIG = cfg
+            payload = {
+                "address": (request.form.get("address") or "").strip(),
+                "max_oxygen_lpm_nc": float(request.form.get("max_oxygen_lpm_nc") or 0),
+                "max_miles": float(request.form.get("max_miles") or 0),
+                "high_cost_threshold_monthly_usd": float(
+                    request.form.get("high_cost_threshold_monthly_usd") or high_cost_threshold(facility_id)
+                ),
+            }
+            save_facility_settings(facility_id, payload)
             message = "Settings saved."
         except Exception as e:
             error = f"Failed to save settings: {e}"
 
-    cfg = FACILITY_CONFIG
+    cfg = get_facility_settings(facility_id)
     return render_template(
         "settings.html",
         cfg=cfg,
-        max_oxygen_lpm=max_oxygen_lpm(),
-        max_miles=max_distance_miles(),
-        high_cost_threshold=high_cost_threshold(),
+        facility=facility,
+        max_oxygen_lpm=max_oxygen_lpm(facility_id),
+        max_miles=max_distance_miles(facility_id),
+        high_cost_threshold=high_cost_threshold(facility_id),
         message=message,
         error=error
     )
@@ -4643,6 +4974,8 @@ def report_delete(report_id: int):
         ).scalar_one_or_none()
         if not report:
             return jsonify({"error": "Report not found"}), 404
+        if not can_access_report(report, current_user_email(), org_id):
+            return jsonify({"error": "Insufficient permissions"}), 403
         session_db.delete(report)
         session_db.commit()
     log_audit(current_user_email(), "report_delete", report_id=report_id, org_id=org_id)
@@ -4682,6 +5015,8 @@ def report_detail(report_id: int):
     report = fetch_report_for_org(report_id, org_id)
     if not report:
         return jsonify({"error": "Report not found"}), 404
+    if not can_access_report(report, user_email, org_id):
+        return jsonify({"error": "Insufficient permissions"}), 403
     log_audit(user_email, "report_view_json", report_id=report_id)
     payload = json.loads(report.report_json)
     payload["pdf"] = {
@@ -4705,6 +5040,8 @@ def report_pdf_url(report_id: int):
     report = fetch_report_for_org(report_id, org_id)
     if not report or not report.pdf_s3_key:
         return jsonify({"error": "PDF not found"}), 404
+    if not can_access_report(report, current_user_email(), org_id):
+        return jsonify({"error": "Insufficient permissions"}), 403
 
     return jsonify({"url": url_for("report_pdf_proxy", report_id=report_id)})
 
@@ -4721,6 +5058,8 @@ def report_pdf_proxy(report_id: int):
     report = fetch_report_for_org(report_id, org_id)
     if not report or not report.pdf_s3_key:
         return jsonify({"error": "PDF not found"}), 404
+    if not can_access_report(report, current_user_email(), org_id):
+        return jsonify({"error": "Insufficient permissions"}), 403
 
     try:
         obj = S3_CLIENT.get_object(
@@ -4749,6 +5088,8 @@ def report_evidence(report_id: int):
     report = fetch_report_for_org(report_id, org_id)
     if not report:
         return jsonify({"error": "Report not found"}), 404
+    if not can_access_report(report, current_user_email(), org_id):
+        return jsonify({"error": "Insufficient permissions"}), 403
     quote = (request.args.get("quote") or "").strip()
     page_str = request.args.get("page") or ""
     page_number = int(page_str) if page_str.isdigit() else None
@@ -4772,6 +5113,12 @@ def report_view(report_id: int):
             report_id=report_id,
             error_message="Report not found.",
         ), 404
+    if not can_access_report(report, current_user_email(), org_id):
+        return render_template(
+            "report_view.html",
+            report_id=report_id,
+            error_message="You do not have access to this report.",
+        ), 403
     log_audit(current_user_email(), "report_view_page", report_id=report_id)
     return render_template("report_view.html", report_id=report_id)
 

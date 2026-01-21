@@ -82,15 +82,18 @@
                         <td class="fw-semibold">{{ facility.name }}</td>
                         <td>{{ facility.status|title }}</td>
                         <td class="text-end">
-                          <form method="post" action="/org/facilities/{{ facility.id }}/status">
-                            {% if facility.status == "active" %}
-                            <input type="hidden" name="status" value="inactive">
-                            <button class="btn btn-outline-secondary btn-sm" type="submit">Archive</button>
-                            {% else %}
-                            <input type="hidden" name="status" value="active">
-                            <button class="btn btn-outline-secondary btn-sm" type="submit">Activate</button>
-                            {% endif %}
-                          </form>
+                          <div class="d-flex justify-content-end gap-2 flex-wrap">
+                            <a class="btn btn-outline-secondary btn-sm" href="/org/facilities/{{ facility.id }}/settings">Settings</a>
+                            <form method="post" action="/org/facilities/{{ facility.id }}/status">
+                              {% if facility.status == "active" %}
+                              <input type="hidden" name="status" value="inactive">
+                              <button class="btn btn-outline-secondary btn-sm" type="submit">Archive</button>
+                              {% else %}
+                              <input type="hidden" name="status" value="active">
+                              <button class="btn btn-outline-secondary btn-sm" type="submit">Activate</button>
+                              {% endif %}
+                            </form>
+                          </div>
                         </td>
                       </tr>
                     {% endfor %}

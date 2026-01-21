@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>AdmitIQ · User access</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="{{ url_for('static', filename='styles.css') }}" rel="stylesheet">
+</head>
+<body>
+  <header class="app-topbar">
+    <div class="container app-topbar-inner">
+      <a class="brand brand-link text-decoration-none" href="{{ nav_home_url }}">
+        <img class="brand-mark" src="{{ url_for('static', filename='brand/logo.svg') }}" alt="Company logo">
+        <div>
+          <div class="brand-title">AdmitIQ</div>
+          <div class="brand-sub">User access</div>
+        </div>
+      </a>
+      <div class="status-pills">
+        {% if nav_is_global_admin %}
+        <a class="status-pill text-decoration-none" href="/admin/org-requests">Admin</a>
+        <a class="status-pill text-decoration-none" href="/admin/users">Users</a>
+        {% else %}
+        <a class="status-pill text-decoration-none" href="/">Dashboard</a>
+        {% if nav_role == "admin" %}
+        <a class="status-pill text-decoration-none" href="/org/admin">Admin</a>
+        {% endif %}
+        {% endif %}
+        <a class="status-pill text-decoration-none" href="/logout">Logout</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container app-shell">
+    <div class="card shadow-sm border-0">
+      <div class="card-body p-4">
+        <div class="panel-title">Facility access</div>
+        <div class="panel-subtitle">Assign which facilities each user can access.</div>
+
+        {% if message %}
+        <div class="alert alert-success">{{ message }}</div>
+        {% endif %}
+        {% if error %}
+        <div class="alert alert-danger">{{ error }}</div>
+        {% endif %}
+
+        {% if users %}
+          <div class="table-responsive">
+            <table class="table align-middle">
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Facilities</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for org_user in users %}
+                  <tr>
+                    <td>
+                      <div class="fw-semibold">{{ org_user.name }}</div>
+                      <div class="text-muted small">{{ org_user.email }}</div>
+                    </td>
+                    <td>{{ org_user.role|title }}</td>
+                    <td>{{ org_user.status|replace("_", " ")|title }}</td>
+                    <td>
+                      <form method="post" action="/org/users/{{ org_user.id }}/facilities">
+                        <div class="d-flex flex-wrap gap-3">
+                          {% for facility in facilities %}
+                            <label class="form-check d-flex align-items-center gap-2 mb-0">
+                              <input class="form-check-input" type="checkbox" name="facility_ids" value="{{ facility.id }}"
+                                {% if facility.id in user_facility_map.get(org_user.id, []) %}checked{% endif %}>
+                              <span class="form-check-label">
+                                {{ facility.name }}{% if facility.status != "active" %} (Inactive){% endif %}
+                              </span>
+                            </label>
+                          {% endfor %}
+                        </div>
+                        <div class="mt-2">
+                          <button class="btn btn-outline-secondary btn-sm" type="submit">Save access</button>
+                        </div>
+                      </form>
+                    </td>
+                    <td></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <div class="text-muted">No users yet.</div>
+        {% endif %}
+      </div>
+    </div>
+  </main>
+</body>
+</html>

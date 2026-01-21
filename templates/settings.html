@@ -39,7 +39,10 @@
   <main class="container app-shell">
     <div class="card shadow-sm border-0">
       <div class="card-body p-4">
-        <div class="h6 mb-3">Facility settings</div>
+        <div class="h6 mb-1">Facility settings</div>
+        {% if facility %}
+        <div class="text-muted small mb-3">{{ facility.name }}</div>
+        {% endif %}
 
         {% if message %}
           <div class="alert alert-success">{{ message }}</div>
