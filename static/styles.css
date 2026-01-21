@@ -851,6 +851,37 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   align-items: flex-start;
 }
 
+.facility-summary {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+.facility-summary-card {
+  border-radius: 14px;
+  border: 1px solid rgba(16, 20, 24, 0.08);
+  background: rgba(255, 255, 255, 0.9);
+  padding: 14px;
+}
+
+.summary-count {
+  font-size: 1.6rem;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.summary-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.facility-filter .form-select-sm {
+  min-width: 200px;
+}
+
 #pdfColumn {
   position: sticky;
   top: 92px;

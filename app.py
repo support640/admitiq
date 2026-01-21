@@ -15,7 +15,7 @@ from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import create_engine, Column, Integer, String, Text, select, text, inspect
+from sqlalchemy import create_engine, Column, Integer, String, Text, select, text, inspect, func
 from sqlalchemy.orm import declarative_base, sessionmaker
 import math
 import requests
@@ -338,6 +338,7 @@ class Report(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_email = Column(String, nullable=False, index=True)
     org_id = Column(Integer, nullable=True, index=True)
+    facility_id = Column(Integer, nullable=True, index=True)
     created_at = Column(Integer, nullable=False)
     report_json = Column(Text, nullable=False)
     pdf_s3_bucket = Column(String, nullable=True)
@@ -345,6 +346,14 @@ class Report(Base):
     textract_job_id = Column(String, nullable=True)
     textract_status = Column(String, nullable=True)
     textract_error = Column(Text, nullable=True)
+
+class Facility(Base):
+    __tablename__ = "facilities"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    org_id = Column(Integer, nullable=False, index=True)
+    name = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="active")
+    created_at = Column(Integer, nullable=False)
 
 class Organization(Base):
     __tablename__ = "organizations"
@@ -414,6 +423,7 @@ ensure_column("users", "role", "role TEXT NOT NULL DEFAULT 'reviewer'")
 ensure_column("users", "status", "status TEXT NOT NULL DEFAULT 'pending'")
 ensure_column("users", "is_global_admin", "is_global_admin INTEGER NOT NULL DEFAULT 0")
 ensure_column("reports", "org_id", "org_id INTEGER")
+ensure_column("reports", "facility_id", "facility_id INTEGER")
 ensure_column("reports", "pdf_s3_bucket", "pdf_s3_bucket TEXT")
 ensure_column("reports", "pdf_s3_key", "pdf_s3_key TEXT")
 ensure_column("reports", "textract_job_id", "textract_job_id TEXT")
@@ -447,6 +457,14 @@ ensure_table(
     "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
     "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
 )
+ensure_table(
+    "CREATE INDEX IF NOT EXISTS idx_facilities_org ON facilities(org_id)",
+    "CREATE INDEX IF NOT EXISTS idx_facilities_org ON facilities(org_id)",
+)
+ensure_table(
+    "CREATE INDEX IF NOT EXISTS idx_reports_facility ON reports(facility_id)",
+    "CREATE INDEX IF NOT EXISTS idx_reports_facility ON reports(facility_id)",
+)
 
 def get_or_create_org(name: str, status: str | None = None) -> Organization:
     clean_name = (name or "").strip() or DEFAULT_ORG_NAME
@@ -462,6 +480,14 @@ def get_or_create_org(name: str, status: str | None = None) -> Organization:
         session.add(org)
         session.commit()
         session.refresh(org)
+        facility = Facility(
+            org_id=org.id,
+            name="Main facility",
+            status="active",
+            created_at=int(time.time())
+        )
+        session.add(facility)
+        session.commit()
         return org
 
 def get_default_org() -> Organization:
@@ -497,6 +523,44 @@ def backfill_org_scopes() -> None:
 
 backfill_org_scopes()
 
+def get_or_create_default_facility(org_id: int, name: str | None = None) -> Facility:
+    with SessionLocal() as session:
+        existing_any = session.execute(
+            select(Facility).where(Facility.org_id == org_id).order_by(Facility.id.asc())
+        ).scalar_one_or_none()
+        if existing_any:
+            return existing_any
+        facility_name = (name or "").strip() or "Main facility"
+        facility = session.execute(
+            select(Facility).where(Facility.org_id == org_id, Facility.name == facility_name)
+        ).scalar_one_or_none()
+        if facility:
+            return facility
+        facility = Facility(
+            org_id=org_id,
+            name=facility_name,
+            status="active",
+            created_at=int(time.time())
+        )
+        session.add(facility)
+        session.commit()
+        session.refresh(facility)
+        return facility
+
+def backfill_facility_scopes() -> None:
+    with SessionLocal() as session:
+        orgs = list(session.execute(select(Organization)).scalars().all())
+    for org in orgs:
+        default_facility = get_or_create_default_facility(org.id)
+        with SessionLocal() as session:
+            session.execute(
+                text("UPDATE reports SET facility_id = :facility_id WHERE org_id = :org_id AND facility_id IS NULL"),
+                {"facility_id": default_facility.id, "org_id": org.id}
+            )
+            session.commit()
+
+backfill_facility_scopes()
+
 def init_med_cost_cache():
     with sqlite3.connect(MED_COST_CACHE_DB) as conn:
         conn.execute("""
@@ -514,6 +578,7 @@ def save_report(
     user_email: str,
     payload: dict[str, Any],
     org_id: int | None,
+    facility_id: int | None = None,
     pdf_s3_bucket: str | None = None,
     pdf_s3_key: str | None = None,
     textract_job_id: str | None = None,
@@ -525,6 +590,7 @@ def save_report(
         report = Report(
             user_email=user_email,
             org_id=org_id,
+            facility_id=facility_id,
             created_at=int(time.time()),
             report_json=report_json,
             pdf_s3_bucket=pdf_s3_bucket,
@@ -549,9 +615,12 @@ def update_report_textract(report_id: int, **fields: Any) -> None:
             setattr(report, key, value)
         session.commit()
 
-def fetch_reports_for_org(org_id: int) -> list[Report]:
+def fetch_reports_for_org(org_id: int, facility_id: int | None = None) -> list[Report]:
     with SessionLocal() as session:
-        stmt = select(Report).where(Report.org_id == org_id).order_by(Report.id.desc())
+        stmt = select(Report).where(Report.org_id == org_id)
+        if facility_id:
+            stmt = stmt.where(Report.facility_id == facility_id)
+        stmt = stmt.order_by(Report.id.desc())
         return list(session.execute(stmt).scalars().all())
 
 def fetch_report_for_org(report_id: int, org_id: int) -> Report | None:
@@ -561,6 +630,31 @@ def fetch_report_for_org(report_id: int, org_id: int) -> Report | None:
             Report.org_id == org_id
         )
         return session.execute(stmt).scalar_one_or_none()
+
+def fetch_facilities_for_org(org_id: int, include_inactive: bool = False) -> list[Facility]:
+    with SessionLocal() as session:
+        stmt = select(Facility).where(Facility.org_id == org_id)
+        if not include_inactive:
+            stmt = stmt.where(Facility.status == "active")
+        stmt = stmt.order_by(Facility.name.asc())
+        return list(session.execute(stmt).scalars().all())
+
+def fetch_facility_for_org(facility_id: int, org_id: int) -> Facility | None:
+    with SessionLocal() as session:
+        stmt = select(Facility).where(Facility.id == facility_id, Facility.org_id == org_id)
+        return session.execute(stmt).scalar_one_or_none()
+
+def resolve_facility_id(org_id: int | None, raw_id: str | None) -> int | None:
+    if not org_id:
+        return None
+    if raw_id and raw_id.isdigit():
+        facility = fetch_facility_for_org(int(raw_id), org_id)
+        if facility and facility.status == "active":
+            return facility.id
+    facilities = fetch_facilities_for_org(org_id)
+    if not facilities:
+        return None
+    return facilities[0].id
 
 def normalize_email(value: str) -> str:
     return (value or "").strip().lower()
@@ -3276,7 +3370,14 @@ def can_access_job(job: dict[str, Any], user_email: str, org_id: int | None, is_
         return job.get("user_email") == user_email
     return job.get("org_id") == org_id
 
-def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: str, org_id: int | None) -> None:
+def run_analysis_job(
+    job_id: str,
+    pdf_bytes: bytes,
+    filename: str,
+    user_email: str,
+    org_id: int | None,
+    facility_id: int | None,
+) -> None:
     try:
         update_job(job_id, status="running", progress=5, message="Uploading PDF")
         safe_name = normalize_pdf_filename(filename)
@@ -3426,6 +3527,7 @@ def run_analysis_job(job_id: str, pdf_bytes: bytes, filename: str, user_email: s
             user_email,
             data,
             org_id,
+            facility_id=facility_id,
             pdf_s3_bucket=s3_bucket,
             pdf_s3_key=s3_key,
             textract_job_id=textract_job_id,
@@ -3485,20 +3587,44 @@ def index():
     if is_global_admin():
         return redirect(url_for("admin_org_requests"))
     report_rows = []
+    facilities = []
+    facility_rollups = []
+    selected_facility_id = None
+    decision_counts = None
     org_id = current_user_org_id()
     if org_id:
+        raw_facility_id = request.args.get("facility") or ""
+        if raw_facility_id.isdigit():
+            selected_facility_id = int(raw_facility_id)
+        facilities = fetch_facilities_for_org(org_id, include_inactive=True)
+        facility_map = {fac.id: fac for fac in facilities}
         rows = fetch_reports_for_org(org_id)
+
+        decision_counts = {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0}
+        facility_counts: dict[int, dict[str, int]] = {}
+
         for report in rows:
             try:
                 payload = json.loads(report.report_json)
             except json.JSONDecodeError:
                 payload = {}
+            decision = payload.get("final_decision") or "unknown"
+            if decision not in decision_counts:
+                decision = "unknown"
+            decision_counts[decision] += 1
+            if report.facility_id:
+                facility_bucket = facility_counts.setdefault(
+                    report.facility_id,
+                    {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0}
+                )
+                facility_bucket[decision] = facility_bucket.get(decision, 0) + 1
             demo = payload.get("patient_demographics") or {}
             pay = payload.get("payors") or {}
             hosp = payload.get("referring_hospital") or {}
             source = pay.get("primary_source_field") or ""
             payer = pay.get("primary") or ""
             payer_display = f"{source}: {payer}".strip(": ") if source or payer else "unknown"
+            facility = facility_map.get(report.facility_id)
             report_rows.append({
                 "id": report.id,
                 "created_at": format_ts_utc(report.created_at),
@@ -3506,6 +3632,22 @@ def index():
                 "hospital": hosp.get("name") or "unknown",
                 "payer_source": payer_display,
                 "final_decision": payload.get("final_decision") or "unknown",
+                "facility_name": facility.name if facility else "Unassigned",
+                "facility_id": report.facility_id,
+            })
+
+        if selected_facility_id:
+            report_rows = [row for row in report_rows if row["facility_id"] == selected_facility_id]
+
+        facility_rollups = []
+        for facility in facilities:
+            counts = facility_counts.get(facility.id, {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0})
+            facility_rollups.append({
+                "id": facility.id,
+                "name": facility.name,
+                "status": facility.status,
+                "counts": counts,
+                "total": sum(counts.values()),
             })
     return render_template(
         "index.html",
@@ -3516,6 +3658,10 @@ def index():
         max_oxygen_lpm=max_oxygen_lpm(),
         high_cost_threshold=high_cost_threshold(),
         report_rows=report_rows,
+        facilities=facilities,
+        facility_rollups=facility_rollups,
+        selected_facility_id=selected_facility_id,
+        org_decision_counts=decision_counts,
     )
 
 @app.route("/contact", methods=["GET", "POST"])
@@ -3776,12 +3922,17 @@ def analyze_start():
     if not pdf_bytes.startswith(b"%PDF"):
         return jsonify({"error": "Invalid PDF file."}), 400
 
+    org_id = current_user_org_id()
+    facility_id = resolve_facility_id(org_id, request.form.get("facility_id"))
+    if org_id and not facility_id:
+        return jsonify({"error": "No active facilities available"}), 400
+
     job_id = uuid4().hex
-    create_job(job_id, current_user_email(), current_user_org_id())
+    create_job(job_id, current_user_email(), org_id)
 
     thread = threading.Thread(
         target=run_analysis_job,
-        args=(job_id, pdf_bytes, f.filename, current_user_email(), current_user_org_id()),
+        args=(job_id, pdf_bytes, f.filename, current_user_email(), org_id, facility_id),
         daemon=True
     )
     thread.start()
@@ -3951,7 +4102,7 @@ def signup():
         next_url = request.form.get("next") or url_for("index")
 
         if not org_name:
-            error = "Facility name is required."
+            error = "Organization name is required."
         elif not name:
             error = "Name is required."
         elif not email or "@" not in email:
@@ -4122,7 +4273,7 @@ def admin_users():
             is_global = 1
         else:
             if not org_name:
-                error = "Facility name is required."
+                error = "Organization name is required."
             elif role not in ("admin", "reviewer", "viewer"):
                 error = "Invalid role."
             else:
@@ -4203,6 +4354,76 @@ def org_admin():
         "org_admin.html",
         user=session.get("user")
     )
+
+@app.get("/org/facilities")
+@login_required
+@role_required("admin")
+def org_facilities():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    facilities = fetch_facilities_for_org(org_id, include_inactive=True)
+    return render_template(
+        "org_facilities.html",
+        facilities=facilities,
+        error=request.args.get("error"),
+        message=request.args.get("message"),
+        user=session.get("user")
+    )
+
+@app.post("/org/facilities")
+@login_required
+@role_required("admin")
+def org_facilities_create():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    name = (request.form.get("name") or "").strip()
+    if not name:
+        return redirect(url_for("org_facilities", error="Facility name is required."))
+    with SessionLocal() as session_db:
+        existing = session_db.execute(
+            select(Facility).where(Facility.org_id == org_id, func.lower(Facility.name) == name.lower())
+        ).scalar_one_or_none()
+        if existing:
+            return redirect(url_for("org_facilities", error="Facility already exists."))
+        facility = Facility(
+            org_id=org_id,
+            name=name,
+            status="active",
+            created_at=int(time.time())
+        )
+        session_db.add(facility)
+        session_db.commit()
+    log_audit(current_user_email(), "facility_created", meta={"name": name}, org_id=org_id)
+    return redirect(url_for("org_facilities", message="Facility added."))
+
+@app.post("/org/facilities/<int:facility_id>/status")
+@login_required
+@role_required("admin")
+def org_facility_status(facility_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    status = (request.form.get("status") or "").strip().lower()
+    if status not in {"active", "inactive"}:
+        return jsonify({"error": "Invalid status"}), 400
+    with SessionLocal() as session_db:
+        facility = session_db.execute(
+            select(Facility).where(Facility.id == facility_id, Facility.org_id == org_id)
+        ).scalar_one_or_none()
+        if not facility:
+            return jsonify({"error": "Facility not found"}), 404
+        facility.status = status
+        session_db.commit()
+    log_audit(current_user_email(), "facility_status_update", meta={"facility_id": facility_id, "status": status}, org_id=org_id)
+    return redirect(url_for("org_facilities", message="Facility updated."))
 
 @app.get("/audit-logs")
 @login_required

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>AdmitIQ · Facilities</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="{{ url_for('static', filename='styles.css') }}" rel="stylesheet">
+</head>
+<body>
+  <header class="app-topbar">
+    <div class="container app-topbar-inner">
+      <a class="brand brand-link text-decoration-none" href="{{ nav_home_url }}">
+        <img class="brand-mark" src="{{ url_for('static', filename='brand/logo.svg') }}" alt="Company logo">
+        <div>
+          <div class="brand-title">AdmitIQ</div>
+          <div class="brand-sub">Facilities</div>
+        </div>
+      </a>
+      <div class="status-pills">
+        {% if nav_is_global_admin %}
+        <a class="status-pill text-decoration-none" href="/admin/org-requests">Admin</a>
+        <a class="status-pill text-decoration-none" href="/admin/users">Users</a>
+        {% else %}
+        <a class="status-pill text-decoration-none" href="/">Dashboard</a>
+        {% if nav_role == "admin" %}
+        <a class="status-pill text-decoration-none" href="/org/admin">Admin</a>
+        {% endif %}
+        {% endif %}
+        <a class="status-pill text-decoration-none" href="/logout">Logout</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container app-shell">
+    <div class="row g-4">
+      <div class="col-12 col-lg-4">
+        <div class="card shadow-sm border-0">
+          <div class="card-body p-4">
+            <div class="panel-title">Add facility</div>
+            <div class="panel-subtitle">Create a new facility under your organization.</div>
+
+            {% if error %}
+            <div class="alert alert-danger">{{ error }}</div>
+            {% endif %}
+            {% if message %}
+            <div class="alert alert-success">{{ message }}</div>
+            {% endif %}
+
+            <form method="post" action="/org/facilities">
+              <div class="mb-3">
+                <label class="form-label">Facility name</label>
+                <input class="form-control" type="text" name="name" required>
+              </div>
+              <button class="btn btn-primary w-100" type="submit">Add facility</button>
+            </form>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-8">
+        <div class="card shadow-sm border-0">
+          <div class="card-body p-4">
+            <div class="panel-title">Facilities</div>
+            <div class="panel-subtitle">Activate or archive facilities as needed.</div>
+            {% if facilities %}
+              <div class="table-responsive">
+                <table class="table align-middle">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Status</th>
+                      <th class="text-end">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for facility in facilities %}
+                      <tr>
+                        <td class="fw-semibold">{{ facility.name }}</td>
+                        <td>{{ facility.status|title }}</td>
+                        <td class="text-end">
+                          <form method="post" action="/org/facilities/{{ facility.id }}/status">
+                            {% if facility.status == "active" %}
+                            <input type="hidden" name="status" value="inactive">
+                            <button class="btn btn-outline-secondary btn-sm" type="submit">Archive</button>
+                            {% else %}
+                            <input type="hidden" name="status" value="active">
+                            <button class="btn btn-outline-secondary btn-sm" type="submit">Activate</button>
+                            {% endif %}
+                          </form>
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <div class="text-muted">No facilities yet.</div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
