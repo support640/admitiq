@@ -639,7 +639,7 @@ def backfill_user_facilities() -> None:
                         UserFacility.user_id == user.id,
                         UserFacility.facility_id == facility.id
                     )
-                ).scalar_one_or_none()
+                ).scalars().first()
                 if not exists:
                     session.add(UserFacility(user_id=user.id, facility_id=facility.id))
             session.commit()
