@@ -52,6 +52,7 @@
               <option value="{{ org.id }}" {% if selected_org_id == org.id %}selected{% endif %}>{{ org.name }}</option>
               {% endfor %}
             </select>
+            <input type="hidden" name="page" value="1">
             <button class="btn btn-sm btn-outline-secondary" type="submit">Load</button>
           </form>
           {% else %}
@@ -84,6 +85,24 @@
             </tbody>
           </table>
         </div>
+        {% if total_pages > 1 %}
+        <div class="d-flex flex-wrap justify-content-between align-items-center mt-3 gap-2">
+          <div class="text-muted small">Page {{ page }} of {{ total_pages }} · {{ total_logs }} total</div>
+          <nav aria-label="Audit log pagination">
+            <ul class="pagination pagination-sm mb-0">
+              <li class="page-item {% if page <= 1 %}disabled{% endif %}">
+                <a class="page-link" href="?page={{ page - 1 }}&page_size={{ page_size }}{% if selected_org_id %}&org_id={{ selected_org_id }}{% endif %}">Prev</a>
+              </li>
+              <li class="page-item disabled">
+                <span class="page-link">{{ page }}</span>
+              </li>
+              <li class="page-item {% if page >= total_pages %}disabled{% endif %}">
+                <a class="page-link" href="?page={{ page + 1 }}&page_size={{ page_size }}{% if selected_org_id %}&org_id={{ selected_org_id }}{% endif %}">Next</a>
+              </li>
+            </ul>
+          </nav>
+        </div>
+        {% endif %}
         {% else %}
         <div class="text-muted mt-3">
           {% if nav_is_global_admin %}

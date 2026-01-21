@@ -538,13 +538,29 @@ def update_report_textract(report_id: int, **fields: Any) -> None:
             setattr(report, key, value)
         session.commit()
 
-def fetch_reports_for_org(org_id: int, facility_id: int | None = None) -> list[Report]:
+def fetch_reports_for_org(
+    org_id: int,
+    facility_id: int | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
+) -> list[Report]:
     with SessionLocal() as session:
         stmt = select(Report).where(Report.org_id == org_id)
         if facility_id:
             stmt = stmt.where(Report.facility_id == facility_id)
         stmt = stmt.order_by(Report.id.desc())
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        if offset is not None:
+            stmt = stmt.offset(offset)
         return list(session.execute(stmt).scalars().all())
+
+def count_reports_for_org(org_id: int, facility_id: int | None = None) -> int:
+    with SessionLocal() as session:
+        stmt = select(func.count()).select_from(Report).where(Report.org_id == org_id)
+        if facility_id:
+            stmt = stmt.where(Report.facility_id == facility_id)
+        return session.execute(stmt).scalar_one() or 0
 
 def fetch_report_for_org(report_id: int, org_id: int) -> Report | None:
     with SessionLocal() as session:
@@ -3662,7 +3678,25 @@ def index():
         facility_map = {fac.id: fac for fac in facilities}
         if selected_facility_id and selected_facility_id not in facility_map:
             selected_facility_id = None
-        rows = fetch_reports_for_org(org_id)
+        page = request.args.get("page", "1")
+        page_size = request.args.get("page_size", "20")
+        try:
+            page_num = max(1, int(page))
+        except ValueError:
+            page_num = 1
+        try:
+            page_size_num = min(100, max(5, int(page_size)))
+        except ValueError:
+            page_size_num = 20
+        offset = (page_num - 1) * page_size_num
+        rows = fetch_reports_for_org(
+            org_id,
+            facility_id=selected_facility_id,
+            limit=page_size_num,
+            offset=offset,
+        )
+        total_reports = count_reports_for_org(org_id, facility_id=selected_facility_id)
+        total_pages = max(1, (total_reports + page_size_num - 1) // page_size_num)
 
         decision_counts = {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0}
         facility_counts: dict[int, dict[str, int]] = {}
@@ -3717,9 +3751,6 @@ def index():
                 "facility_id": report.facility_id,
             })
 
-        if selected_facility_id:
-            report_rows = [row for row in report_rows if row["facility_id"] == selected_facility_id]
-
         facility_rollups = []
         for facility in facilities:
             counts = facility_counts.get(facility.id, {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0})
@@ -3748,6 +3779,10 @@ def index():
         selected_facility_id=selected_facility_id,
         org_decision_counts=decision_counts,
         org_avg_response_label=format_response_time(avg_org_response) if org_id else "—",
+        page=page_num,
+        page_size=page_size_num,
+        total_pages=total_pages,
+        total_reports=total_reports if org_id else 0,
     )
 
 @app.route("/contact", methods=["GET", "POST"])
@@ -4669,17 +4704,36 @@ def audit_logs():
         selected_org_id = current_user_org_id()
 
     logs = []
+    page = request.args.get("page", "1")
+    page_size = request.args.get("page_size", "50")
+    try:
+        page_num = max(1, int(page))
+    except ValueError:
+        page_num = 1
+    try:
+        page_size_num = min(200, max(10, int(page_size)))
+    except ValueError:
+        page_size_num = 50
+    offset = (page_num - 1) * page_size_num
     with SessionLocal() as session_db:
         orgs = session_db.execute(select(Organization).order_by(Organization.name)).scalars().all()
         org_map = {org.id: org.name for org in orgs}
         if selected_org_id:
             org_name = org_map.get(selected_org_id)
+            total_logs = session_db.execute(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(AuditLog.org_id == selected_org_id)
+            ).scalar_one()
             logs = session_db.execute(
                 select(AuditLog)
                 .where(AuditLog.org_id == selected_org_id)
                 .order_by(AuditLog.ts.desc())
-                .limit(300)
+                .limit(page_size_num)
+                .offset(offset)
             ).scalars().all()
+        else:
+            total_logs = 0
 
     rows = []
     for item in logs:
@@ -4699,6 +4753,10 @@ def audit_logs():
         selected_org_name=org_name,
         user=session.get("user"),
         is_global_admin=is_global_admin(),
+        page=page_num,
+        page_size=page_size_num,
+        total_pages=max(1, (total_logs + page_size_num - 1) // page_size_num) if total_logs else 1,
+        total_logs=total_logs,
     )
 
 @app.post("/admin/users/<int:user_id>/delete")
