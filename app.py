@@ -5128,14 +5128,15 @@ def report_decision(report_id: int):
             report.decision_verified_by = None
             action = "decision_submitted"
         session_db.commit()
+        response_payload = {
+            "status": report.decision_status,
+            "decision": report.decision_value,
+            "verified_by": report.decision_verified_by,
+            "verified_at": report.decision_verified_at,
+            "submitted_at": report.decision_first_at,
+        }
     log_audit(current_user_email(), action, report_id=report_id, org_id=org_id, meta={"decision": decision, "note": note})
-    return jsonify({
-        "status": report.decision_status,
-        "decision": report.decision_value,
-        "verified_by": report.decision_verified_by,
-        "verified_at": report.decision_verified_at,
-        "submitted_at": report.decision_first_at,
-    })
+    return jsonify(response_payload)
 
 @app.post("/org/decisions/<int:report_id>/verify")
 @login_required
