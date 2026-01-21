@@ -43,9 +43,18 @@ def add_request_id(response):
 
 class RequestContextFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = getattr(request, "request_id", "-")
-        record.user_email = current_user_email()
-        record.org_id = current_user_org_id()
+        try:
+            record.request_id = getattr(request, "request_id", "-")
+        except RuntimeError:
+            record.request_id = "-"
+        try:
+            record.user_email = current_user_email()
+        except RuntimeError:
+            record.user_email = "-"
+        try:
+            record.org_id = current_user_org_id()
+        except RuntimeError:
+            record.org_id = "-"
         return True
 
 if not getattr(logging, "_admitiq_configured", False):
@@ -54,6 +63,7 @@ if not getattr(logging, "_admitiq_configured", False):
         "%(levelname)s %(asctime)s [%(name)s] req=%(request_id)s user=%(user_email)s org=%(org_id)s %(message)s"
     )
     handler.setFormatter(formatter)
+    handler.addFilter(RequestContextFilter())
     logging.getLogger().addHandler(handler)
     logging.getLogger().setLevel(logging.INFO)
     logging._admitiq_configured = True
