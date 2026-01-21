@@ -15,8 +15,8 @@ from openai import OpenAI
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for, stream_with_context
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import create_engine, Column, Integer, String, Text, Float, select, text, inspect, func, delete
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import create_engine, select, text, func, delete
+from sqlalchemy.orm import sessionmaker
 import math
 import requests
 import boto3
@@ -323,228 +323,8 @@ if DATABASE_URL.startswith("sqlite:///"):
 
 ENGINE = create_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(bind=ENGINE, autoflush=False, autocommit=False)
-Base = declarative_base()
+from models import Base, Report, Facility, FacilitySettings, UserFacility, Organization, User, AuditLog, AnalysisJob
 
-class Report(Base):
-    __tablename__ = "reports"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    user_email = Column(String, nullable=False, index=True)
-    org_id = Column(Integer, nullable=True, index=True)
-    facility_id = Column(Integer, nullable=True, index=True)
-    created_at = Column(Integer, nullable=False)
-    report_json = Column(Text, nullable=False)
-    pdf_s3_bucket = Column(String, nullable=True)
-    pdf_s3_key = Column(String, nullable=True)
-    textract_job_id = Column(String, nullable=True)
-    textract_status = Column(String, nullable=True)
-    textract_error = Column(Text, nullable=True)
-    decision_status = Column(String, nullable=True)
-    decision_value = Column(String, nullable=True)
-    decision_first_at = Column(Integer, nullable=True)
-    decision_first_by = Column(String, nullable=True)
-    decision_last_at = Column(Integer, nullable=True)
-    decision_last_by = Column(String, nullable=True)
-    decision_verified_at = Column(Integer, nullable=True)
-    decision_verified_by = Column(String, nullable=True)
-    decision_note = Column(Text, nullable=True)
-
-class Facility(Base):
-    __tablename__ = "facilities"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    org_id = Column(Integer, nullable=False, index=True)
-    name = Column(String, nullable=False)
-    status = Column(String, nullable=False, default="active")
-    created_at = Column(Integer, nullable=False)
-
-class FacilitySettings(Base):
-    __tablename__ = "facility_settings"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    facility_id = Column(Integer, nullable=False, index=True)
-    address = Column(String, nullable=True)
-    max_oxygen_lpm_nc = Column(Float, nullable=True)
-    max_miles = Column(Float, nullable=True)
-    high_cost_threshold_monthly_usd = Column(Float, nullable=True)
-    updated_at = Column(Integer, nullable=False)
-
-class UserFacility(Base):
-    __tablename__ = "user_facilities"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, nullable=False, index=True)
-    facility_id = Column(Integer, nullable=False, index=True)
-
-class Organization(Base):
-    __tablename__ = "organizations"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String, nullable=False, unique=True)
-    status = Column(String, nullable=False, default="pending")
-    created_at = Column(Integer, nullable=False)
-
-class User(Base):
-    __tablename__ = "users"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    email = Column(String, nullable=False, unique=True, index=True)
-    name = Column(String, nullable=False)
-    password_hash = Column(String, nullable=True)
-    org_id = Column(Integer, nullable=True, index=True)
-    role = Column(String, nullable=False, default="reviewer")
-    status = Column(String, nullable=False, default="pending")
-    is_global_admin = Column(Integer, nullable=False, default=0)
-    failed_login_attempts = Column(Integer, nullable=False, default=0)
-    locked_until = Column(Integer, nullable=True)
-    created_at = Column(Integer, nullable=False)
-
-class AuditLog(Base):
-    __tablename__ = "audit_logs"
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    user_email = Column(String, nullable=False, index=True)
-    org_id = Column(Integer, nullable=True, index=True)
-    action = Column(String, nullable=False)
-    report_id = Column(Integer, nullable=True)
-    ts = Column(Integer, nullable=False)
-    meta = Column(Text, nullable=True)
-
-class AnalysisJob(Base):
-    __tablename__ = "analysis_jobs"
-    id = Column(String, primary_key=True)
-    user_email = Column(String, nullable=False, index=True)
-    org_id = Column(Integer, nullable=True, index=True)
-    status = Column(String, nullable=False, index=True)
-    progress = Column(Integer, nullable=False, default=0)
-    message = Column(Text, nullable=True)
-    result_json = Column(Text, nullable=True)
-    error = Column(Text, nullable=True)
-    created_at = Column(Integer, nullable=False)
-    updated_at = Column(Integer, nullable=False)
-
-Base.metadata.create_all(ENGINE)
-
-def ensure_column(table: str, column: str, ddl: str) -> None:
-    inspector = inspect(ENGINE)
-    cols = {c["name"] for c in inspector.get_columns(table)} if table in inspector.get_table_names() else set()
-    if column in cols:
-        return
-    with ENGINE.begin() as conn:
-        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
-
-def ensure_table(ddl_sqlite: str, ddl_postgres: str | None = None) -> None:
-    ddl = ddl_sqlite
-    if ENGINE.dialect.name != "sqlite" and ddl_postgres:
-        ddl = ddl_postgres
-    with ENGINE.begin() as conn:
-        conn.execute(text(ddl))
-
-ensure_column("users", "failed_login_attempts", "failed_login_attempts INTEGER NOT NULL DEFAULT 0")
-ensure_column("users", "locked_until", "locked_until INTEGER")
-ensure_column("users", "org_id", "org_id INTEGER")
-ensure_column("users", "role", "role TEXT NOT NULL DEFAULT 'reviewer'")
-ensure_column("users", "status", "status TEXT NOT NULL DEFAULT 'pending'")
-ensure_column("users", "is_global_admin", "is_global_admin INTEGER NOT NULL DEFAULT 0")
-ensure_column("reports", "org_id", "org_id INTEGER")
-ensure_column("reports", "facility_id", "facility_id INTEGER")
-ensure_column("reports", "pdf_s3_bucket", "pdf_s3_bucket TEXT")
-ensure_column("reports", "pdf_s3_key", "pdf_s3_key TEXT")
-ensure_column("reports", "textract_job_id", "textract_job_id TEXT")
-ensure_column("reports", "textract_status", "textract_status TEXT")
-ensure_column("reports", "textract_error", "textract_error TEXT")
-ensure_column("reports", "decision_status", "decision_status TEXT")
-ensure_column("reports", "decision_value", "decision_value TEXT")
-ensure_column("reports", "decision_first_at", "decision_first_at INTEGER")
-ensure_column("reports", "decision_first_by", "decision_first_by TEXT")
-ensure_column("reports", "decision_last_at", "decision_last_at INTEGER")
-ensure_column("reports", "decision_last_by", "decision_last_by TEXT")
-ensure_column("reports", "decision_verified_at", "decision_verified_at INTEGER")
-ensure_column("reports", "decision_verified_by", "decision_verified_by TEXT")
-ensure_column("reports", "decision_note", "decision_note TEXT")
-ensure_column("organizations", "status", "status TEXT NOT NULL DEFAULT 'pending'")
-ensure_column("audit_logs", "org_id", "org_id INTEGER")
-ensure_column("audit_logs", "meta", "meta TEXT")
-
-ensure_table(
-    """
-    CREATE TABLE IF NOT EXISTS report_textract_lines (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        report_id INTEGER NOT NULL,
-        page_number INTEGER NOT NULL,
-        text TEXT NOT NULL,
-        bbox_json TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS report_textract_lines (
-        id SERIAL PRIMARY KEY,
-        report_id INTEGER NOT NULL,
-        page_number INTEGER NOT NULL,
-        text TEXT NOT NULL,
-        bbox_json TEXT NOT NULL
-    )
-    """,
-)
-ensure_table(
-    "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
-    "CREATE INDEX IF NOT EXISTS idx_textract_lines_report_page ON report_textract_lines(report_id, page_number)",
-)
-ensure_table(
-    """
-    CREATE TABLE IF NOT EXISTS facility_settings (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        facility_id INTEGER NOT NULL,
-        address TEXT,
-        max_oxygen_lpm_nc REAL,
-        max_miles REAL,
-        high_cost_threshold_monthly_usd REAL,
-        updated_at INTEGER NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS facility_settings (
-        id SERIAL PRIMARY KEY,
-        facility_id INTEGER NOT NULL,
-        address TEXT,
-        max_oxygen_lpm_nc DOUBLE PRECISION,
-        max_miles DOUBLE PRECISION,
-        high_cost_threshold_monthly_usd DOUBLE PRECISION,
-        updated_at INTEGER NOT NULL
-    )
-    """,
-)
-ensure_table(
-    """
-    CREATE TABLE IF NOT EXISTS user_facilities (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        facility_id INTEGER NOT NULL,
-        UNIQUE(user_id, facility_id)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS user_facilities (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        facility_id INTEGER NOT NULL,
-        UNIQUE(user_id, facility_id)
-    )
-    """,
-)
-ensure_table(
-    "CREATE INDEX IF NOT EXISTS idx_facilities_org ON facilities(org_id)",
-    "CREATE INDEX IF NOT EXISTS idx_facilities_org ON facilities(org_id)",
-)
-ensure_table(
-    "CREATE INDEX IF NOT EXISTS idx_reports_facility ON reports(facility_id)",
-    "CREATE INDEX IF NOT EXISTS idx_reports_facility ON reports(facility_id)",
-)
-ensure_table(
-    "CREATE INDEX IF NOT EXISTS idx_facility_settings_facility ON facility_settings(facility_id)",
-    "CREATE INDEX IF NOT EXISTS idx_facility_settings_facility ON facility_settings(facility_id)",
-)
-ensure_table(
-    "CREATE INDEX IF NOT EXISTS idx_user_facilities_user ON user_facilities(user_id)",
-    "CREATE INDEX IF NOT EXISTS idx_user_facilities_user ON user_facilities(user_id)",
-)
-ensure_table(
-    "CREATE INDEX IF NOT EXISTS idx_user_facilities_facility ON user_facilities(facility_id)",
-    "CREATE INDEX IF NOT EXISTS idx_user_facilities_facility ON user_facilities(facility_id)",
-)
 
 def get_or_create_org(name: str, status: str | None = None) -> Organization:
     clean_name = (name or "").strip() or DEFAULT_ORG_NAME
@@ -601,7 +381,6 @@ def backfill_org_scopes() -> None:
                 {"email": GLOBAL_ADMIN_EMAIL}
             )
 
-backfill_org_scopes()
 
 def get_or_create_default_facility(org_id: int, name: str | None = None) -> Facility:
     with SessionLocal() as session:
@@ -639,7 +418,6 @@ def backfill_facility_scopes() -> None:
         )
         session.commit()
 
-backfill_facility_scopes()
 
 def backfill_user_facilities() -> None:
     with SessionLocal() as session:
@@ -774,7 +552,6 @@ def fetch_facility_for_org(facility_id: int, org_id: int) -> Facility | None:
         stmt = select(Facility).where(Facility.id == facility_id, Facility.org_id == org_id)
         return session.execute(stmt).scalar_one_or_none()
 
-backfill_user_facilities()
 
 def fetch_facility_settings(facility_id: int) -> FacilitySettings | None:
     with SessionLocal() as session:

@@ -48,5 +48,12 @@ jobs:
               sleep 1
             done
             /home/ubuntu/admitiq/venv/bin/pip install -r requirements.txt
+            if [ -f /home/ubuntu/admitiq/app/.env ]; then
+              set -a
+              . /home/ubuntu/admitiq/app/.env
+              set +a
+            fi
+            /home/ubuntu/admitiq/venv/bin/alembic upgrade head
+            /home/ubuntu/admitiq/venv/bin/python /home/ubuntu/admitiq/app/scripts/backfill_org_data.py
             sudo systemctl restart admitiq.service
           EOF
