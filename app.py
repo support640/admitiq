@@ -43,17 +43,22 @@ def add_request_id(response):
 
 class RequestContextFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = "-"
+        record.user_email = "-"
+        record.org_id = "-"
+        if not request:
+            return True
         try:
             record.request_id = getattr(request, "request_id", "-")
         except RuntimeError:
-            record.request_id = "-"
+            return True
         try:
             record.user_email = current_user_email()
-        except RuntimeError:
+        except (RuntimeError, NameError):
             record.user_email = "-"
         try:
             record.org_id = current_user_org_id()
-        except RuntimeError:
+        except (RuntimeError, NameError):
             record.org_id = "-"
         return True
 
