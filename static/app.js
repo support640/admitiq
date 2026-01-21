@@ -781,6 +781,14 @@ function updateDecisionDisplay(label) {
   if (node) node.textContent = label;
 }
 
+function updateDecisionStatus(message, variant = "info") {
+  const box = document.getElementById("decisionStatus");
+  if (!box) return;
+  box.classList.remove("d-none");
+  box.className = `alert alert-${variant} mt-3`;
+  box.textContent = message;
+}
+
 const decisionModalEl = document.getElementById("decisionModal");
 const decisionModal = decisionModalEl && window.bootstrap
   ? new window.bootstrap.Modal(decisionModalEl)
@@ -955,9 +963,34 @@ document.addEventListener("click", (event) => {
   const decisionBtn = event.target.closest("[data-decision]");
   if (decisionBtn) {
     const decision = decisionBtn.dataset.decision;
-    if (decision === "accept") updateDecisionDisplay("Accept");
-    if (decision === "decline") updateDecisionDisplay("Decline");
-    if (decisionModal) decisionModal.hide();
+    const reportEl = document.getElementById("reportDataUrl");
+    const reportId = reportEl?.dataset?.reportId;
+    if (!reportId) return;
+    const noteInput = document.getElementById("decisionNoteInput");
+    const note = noteInput ? noteInput.value.trim() : "";
+    fetch(`/reports/${reportId}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, note })
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Decision update failed");
+        updateDecisionDisplay(decision === "needs_review" ? "Needs Review" : decision === "accept" ? "Accept" : "Decline");
+        if (data.status === "verified") {
+          updateDecisionStatus("Decision finalized by admin.", "success");
+        } else {
+          updateDecisionStatus("Decision submitted for admin verification.", "info");
+        }
+      })
+      .catch((err) => {
+        console.error("Decision update failed", err);
+        updateDecisionStatus("Unable to submit decision.", "danger");
+      })
+      .finally(() => {
+        if (noteInput) noteInput.value = "";
+        if (decisionModal) decisionModal.hide();
+      });
     return;
   }
   const btn = event.target.closest(".evidence-link");
@@ -990,6 +1023,12 @@ if (reportDataEl && result) {
       try {
         renderResult(data);
         initPdfEvidence(data);
+        const decision = data?.decision || {};
+        if (decision?.status === "pending_admin") {
+          updateDecisionStatus("Decision pending admin verification.", "info");
+        } else if (decision?.status === "verified") {
+          updateDecisionStatus("Decision verified by admin.", "success");
+        }
       } catch (err) {
         console.error("Report render failed", err);
         throw err;

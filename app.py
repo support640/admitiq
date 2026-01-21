@@ -338,6 +338,15 @@ class Report(Base):
     textract_job_id = Column(String, nullable=True)
     textract_status = Column(String, nullable=True)
     textract_error = Column(Text, nullable=True)
+    decision_status = Column(String, nullable=True)
+    decision_value = Column(String, nullable=True)
+    decision_first_at = Column(Integer, nullable=True)
+    decision_first_by = Column(String, nullable=True)
+    decision_last_at = Column(Integer, nullable=True)
+    decision_last_by = Column(String, nullable=True)
+    decision_verified_at = Column(Integer, nullable=True)
+    decision_verified_by = Column(String, nullable=True)
+    decision_note = Column(Text, nullable=True)
 
 class Facility(Base):
     __tablename__ = "facilities"
@@ -437,6 +446,15 @@ ensure_column("reports", "pdf_s3_key", "pdf_s3_key TEXT")
 ensure_column("reports", "textract_job_id", "textract_job_id TEXT")
 ensure_column("reports", "textract_status", "textract_status TEXT")
 ensure_column("reports", "textract_error", "textract_error TEXT")
+ensure_column("reports", "decision_status", "decision_status TEXT")
+ensure_column("reports", "decision_value", "decision_value TEXT")
+ensure_column("reports", "decision_first_at", "decision_first_at INTEGER")
+ensure_column("reports", "decision_first_by", "decision_first_by TEXT")
+ensure_column("reports", "decision_last_at", "decision_last_at INTEGER")
+ensure_column("reports", "decision_last_by", "decision_last_by TEXT")
+ensure_column("reports", "decision_verified_at", "decision_verified_at INTEGER")
+ensure_column("reports", "decision_verified_by", "decision_verified_by TEXT")
+ensure_column("reports", "decision_note", "decision_note TEXT")
 ensure_column("organizations", "status", "status TEXT NOT NULL DEFAULT 'pending'")
 ensure_column("audit_logs", "org_id", "org_id INTEGER")
 ensure_column("audit_logs", "meta", "meta TEXT")
@@ -722,6 +740,26 @@ def can_access_report(report: Report | None, user_email: str, org_id: int | None
     if allowed is None:
         return True
     return report.facility_id in allowed
+
+def decision_label(value: str | None) -> str:
+    mapping = {
+        "accept": "Accept",
+        "decline": "Decline",
+        "needs_review": "Needs Review",
+    }
+    return mapping.get(value or "", value or "Unknown")
+
+def format_response_time(seconds: float | None) -> str:
+    if seconds is None or seconds <= 0:
+        return "—"
+    hours = seconds / 3600
+    if hours >= 24:
+        days = hours / 24
+        return f"{days:.1f} days"
+    if hours >= 1:
+        return f"{hours:.1f} hrs"
+    minutes = seconds / 60
+    return f"{minutes:.0f} mins"
 
 def fetch_facilities_for_org(org_id: int, include_inactive: bool = False) -> list[Facility]:
     with SessionLocal() as session:
@@ -3808,6 +3846,10 @@ def index():
 
         decision_counts = {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0}
         facility_counts: dict[int, dict[str, int]] = {}
+        facility_response_totals: dict[int, dict[str, float]] = {}
+        org_response_total = 0.0
+        org_response_count = 0
+        avg_org_response = None
 
         for report in rows:
             if allowed_facility_ids is not None and report.facility_id not in allowed_facility_ids:
@@ -3816,7 +3858,7 @@ def index():
                 payload = json.loads(report.report_json)
             except json.JSONDecodeError:
                 payload = {}
-            decision = payload.get("final_decision") or "unknown"
+            decision = report.decision_value or payload.get("final_decision") or "unknown"
             if decision not in decision_counts:
                 decision = "unknown"
             decision_counts[decision] += 1
@@ -3826,6 +3868,16 @@ def index():
                     {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0}
                 )
                 facility_bucket[decision] = facility_bucket.get(decision, 0) + 1
+            if report.decision_first_at and report.created_at:
+                delta = max(0, report.decision_first_at - report.created_at)
+                if report.facility_id:
+                    response_bucket = facility_response_totals.setdefault(
+                        report.facility_id, {"total": 0.0, "count": 0}
+                    )
+                    response_bucket["total"] += delta
+                    response_bucket["count"] += 1
+                org_response_total += delta
+                org_response_count += 1
             demo = payload.get("patient_demographics") or {}
             pay = payload.get("payors") or {}
             hosp = payload.get("referring_hospital") or {}
@@ -3839,7 +3891,8 @@ def index():
                 "patient_name": demo.get("name") or "unknown",
                 "hospital": hosp.get("name") or "unknown",
                 "payer_source": payer_display,
-                "final_decision": payload.get("final_decision") or "unknown",
+                "final_decision": decision,
+                "decision_status": report.decision_status or "",
                 "facility_name": facility.name if facility else "Unassigned",
                 "facility_id": report.facility_id,
             })
@@ -3850,13 +3903,17 @@ def index():
         facility_rollups = []
         for facility in facilities:
             counts = facility_counts.get(facility.id, {"accept": 0, "needs_review": 0, "decline": 0, "unknown": 0})
+            response = facility_response_totals.get(facility.id, {"total": 0.0, "count": 0})
+            avg_response = response["total"] / response["count"] if response["count"] else None
             facility_rollups.append({
                 "id": facility.id,
                 "name": facility.name,
                 "status": facility.status,
                 "counts": counts,
                 "total": sum(counts.values()),
+                "avg_response_label": format_response_time(avg_response) if avg_response is not None else "—",
             })
+        avg_org_response = org_response_total / org_response_count if org_response_count else None
     return render_template(
         "index.html",
         user=session.get("user"),
@@ -3870,6 +3927,7 @@ def index():
         facility_rollups=facility_rollups,
         selected_facility_id=selected_facility_id,
         org_decision_counts=decision_counts,
+        org_avg_response_label=format_response_time(avg_org_response) if org_id else "—",
     )
 
 @app.route("/contact", methods=["GET", "POST"])
@@ -4655,6 +4713,53 @@ def org_facility_status(facility_id: int):
     log_audit(current_user_email(), "facility_status_update", meta={"facility_id": facility_id, "status": status}, org_id=org_id)
     return redirect(url_for("org_facilities", message="Facility updated."))
 
+@app.get("/org/decisions")
+@login_required
+@role_required("admin")
+def org_decisions():
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    with SessionLocal() as session_db:
+        facilities = session_db.execute(
+            select(Facility).where(Facility.org_id == org_id)
+        ).scalars().all()
+        facility_map = {f.id: f for f in facilities}
+        reports = session_db.execute(
+            select(Report)
+            .where(Report.org_id == org_id, Report.decision_status == "pending_admin")
+            .order_by(Report.decision_last_at.desc().nullslast(), Report.id.desc())
+        ).scalars().all()
+
+    rows = []
+    for report in reports:
+        try:
+            payload = json.loads(report.report_json)
+        except json.JSONDecodeError:
+            payload = {}
+        demo = payload.get("patient_demographics") or {}
+        hosp = payload.get("referring_hospital") or {}
+        facility = facility_map.get(report.facility_id)
+        rows.append({
+            "id": report.id,
+            "patient_name": demo.get("name") or "unknown",
+            "hospital": hosp.get("name") or "unknown",
+            "facility_name": facility.name if facility else "Unassigned",
+            "decision_value": report.decision_value or "unknown",
+            "submitted_by": report.decision_first_by or "unknown",
+            "submitted_at": format_ts_utc(report.decision_first_at) if report.decision_first_at else "unknown",
+        })
+
+    return render_template(
+        "org_decisions.html",
+        reports=rows,
+        message=request.args.get("message"),
+        error=request.args.get("error"),
+        user=session.get("user"),
+    )
+
 @app.get("/org/users")
 @login_required
 @role_required("admin")
@@ -4982,6 +5087,90 @@ def report_delete(report_id: int):
     log_audit(current_user_email(), "report_delete", report_id=report_id, org_id=org_id)
     return redirect(url_for("reports_index"))
 
+@app.post("/reports/<int:report_id>/decision")
+@login_required
+@role_required("admin", "reviewer")
+def report_decision(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    payload = request.get_json(silent=True) or {}
+    decision = (payload.get("decision") or "").strip()
+    note = (payload.get("note") or "").strip()
+    if decision not in ("accept", "decline", "needs_review"):
+        return jsonify({"error": "Invalid decision"}), 400
+    with SessionLocal() as session_db:
+        report = session_db.execute(
+            select(Report).where(Report.id == report_id, Report.org_id == org_id)
+        ).scalar_one_or_none()
+        if not report:
+            return jsonify({"error": "Report not found"}), 404
+        if not can_access_report(report, current_user_email(), org_id):
+            return jsonify({"error": "Insufficient permissions"}), 403
+        now_ts = int(time.time())
+        if not report.decision_first_at:
+            report.decision_first_at = now_ts
+            report.decision_first_by = current_user_email()
+        report.decision_last_at = now_ts
+        report.decision_last_by = current_user_email()
+        report.decision_value = decision
+        report.decision_note = note or report.decision_note
+        if current_user_role() == "admin":
+            report.decision_status = "verified"
+            report.decision_verified_at = now_ts
+            report.decision_verified_by = current_user_email()
+            action = "decision_finalized"
+        else:
+            report.decision_status = "pending_admin"
+            report.decision_verified_at = None
+            report.decision_verified_by = None
+            action = "decision_submitted"
+        session_db.commit()
+    log_audit(current_user_email(), action, report_id=report_id, org_id=org_id, meta={"decision": decision, "note": note})
+    return jsonify({
+        "status": report.decision_status,
+        "decision": report.decision_value,
+        "verified_by": report.decision_verified_by,
+        "verified_at": report.decision_verified_at,
+        "submitted_at": report.decision_first_at,
+    })
+
+@app.post("/org/decisions/<int:report_id>/verify")
+@login_required
+@role_required("admin")
+def verify_decision(report_id: int):
+    if is_global_admin():
+        return jsonify({"error": "Insufficient permissions"}), 403
+    org_id = current_user_org_id()
+    if not org_id:
+        return jsonify({"error": "Organization not set"}), 400
+    decision = (request.form.get("decision") or "").strip()
+    note = (request.form.get("note") or "").strip()
+    if decision not in ("accept", "decline", "needs_review"):
+        return jsonify({"error": "Invalid decision"}), 400
+    with SessionLocal() as session_db:
+        report = session_db.execute(
+            select(Report).where(Report.id == report_id, Report.org_id == org_id)
+        ).scalar_one_or_none()
+        if not report:
+            return jsonify({"error": "Report not found"}), 404
+        now_ts = int(time.time())
+        if not report.decision_first_at:
+            report.decision_first_at = now_ts
+            report.decision_first_by = current_user_email()
+        report.decision_last_at = now_ts
+        report.decision_last_by = current_user_email()
+        report.decision_value = decision
+        report.decision_status = "verified"
+        report.decision_verified_at = now_ts
+        report.decision_verified_by = current_user_email()
+        report.decision_note = note or report.decision_note
+        session_db.commit()
+    log_audit(current_user_email(), "decision_verified", report_id=report_id, org_id=org_id, meta={"decision": decision, "note": note})
+    return redirect(url_for("org_decisions", message="Decision verified."))
+
 @app.post("/reports/delete_all")
 @login_required
 @reauth_required
@@ -5025,6 +5214,17 @@ def report_detail(report_id: int):
         "textract_status": report.textract_status or "unknown",
         "textract_error": report.textract_error,
         "report_id": report_id,
+    }
+    payload["decision"] = {
+        "status": report.decision_status,
+        "value": report.decision_value,
+        "first_at": report.decision_first_at,
+        "first_by": report.decision_first_by,
+        "last_at": report.decision_last_at,
+        "last_by": report.decision_last_by,
+        "verified_at": report.decision_verified_at,
+        "verified_by": report.decision_verified_by,
+        "note": report.decision_note,
     }
     return jsonify(scrub_nonfinite(payload))
 
@@ -5121,7 +5321,11 @@ def report_view(report_id: int):
             error_message="You do not have access to this report.",
         ), 403
     log_audit(current_user_email(), "report_view_page", report_id=report_id)
-    return render_template("report_view.html", report_id=report_id)
+    return render_template(
+        "report_view.html",
+        report_id=report_id,
+        user_role=current_user_role()
+    )
 
 @app.errorhandler(400)
 def bad_request_error(error):

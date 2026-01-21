@@ -65,6 +65,7 @@
                 <span>Review: {{ org_decision_counts.needs_review }}</span>
                 <span>Decline: {{ org_decision_counts.decline }}</span>
               </div>
+              <div class="small text-muted mt-2">Avg response: {{ org_avg_response_label }}</div>
             </div>
             {% for facility in facility_rollups %}
               <div class="facility-summary-card">
@@ -75,6 +76,7 @@
                   <span>Review: {{ facility.counts.needs_review }}</span>
                   <span>Decline: {{ facility.counts.decline }}</span>
                 </div>
+                <div class="small text-muted mt-2">Avg response: {{ facility.avg_response_label }}</div>
                 {% if facility.status != "active" %}
                 <div class="small text-muted mt-1">Inactive</div>
                 {% endif %}
@@ -127,7 +129,14 @@
                     <td>{{ row.hospital }}</td>
                     <td>{{ row.facility_name }}</td>
                     <td>{{ row.payer_source }}</td>
-                    <td>{{ row.final_decision|replace("_", " ")|title }}</td>
+                    <td>
+                      {{ row.final_decision|replace("_", " ")|title }}
+                      {% if row.decision_status == "pending_admin" %}
+                      <span class="text-muted small d-block">Pending admin</span>
+                      {% elif row.decision_status == "verified" %}
+                      <span class="text-muted small d-block">Verified</span>
+                      {% endif %}
+                    </td>
                     <td class="text-end">
                       <a class="btn btn-outline-secondary btn-sm" href="/reports/{{ row.id }}/view">View</a>
                     </td>

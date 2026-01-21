@@ -40,7 +40,8 @@
     {% if error_message %}
     <div class="alert alert-danger mt-3">{{ error_message }}</div>
     {% else %}
-      <div id="errorBox" class="d-none alert alert-danger mt-3"></div>
+    <div id="errorBox" class="d-none alert alert-danger mt-3"></div>
+    <div id="decisionStatus" class="d-none alert alert-info mt-3"></div>
       <div class="row g-4 report-layout">
         <div class="col-lg-7" id="reportColumn">
           <div id="result">
@@ -73,20 +74,23 @@
   </main>
 
   {% if not error_message %}
-  <div id="reportDataUrl" data-url="/reports/{{ report_id }}" data-report-id="{{ report_id }}"></div>
+  <div id="reportDataUrl" data-url="/reports/{{ report_id }}" data-report-id="{{ report_id }}" data-role="{{ user_role }}"></div>
   {% endif %}
   <div class="modal fade" id="decisionModal" tabindex="-1" aria-labelledby="decisionModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
         <div class="modal-header">
-          <h5 class="modal-title" id="decisionModalLabel">Select decision</h5>
+          <h5 class="modal-title" id="decisionModalLabel">Submit decision</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
         <div class="modal-body">
-          Demo only. This does not save to the report.
+          <div class="mb-3">Submit a decision for admin verification.</div>
+          <label class="form-label">Decision notes (optional)</label>
+          <textarea class="form-control" id="decisionNoteInput" rows="3" placeholder="Add context for admin review."></textarea>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-outline-secondary" data-decision="needs_review">Needs Review</button>
           <button type="button" class="btn btn-danger" data-decision="decline">Decline</button>
           <button type="button" class="btn btn-success" data-decision="accept">Accept</button>
         </div>
