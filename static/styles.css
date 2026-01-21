@@ -882,6 +882,36 @@ h1, h2, h3, h4, h5, h6, .brand-title {
   min-width: 200px;
 }
 
+.audit-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.audit-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 180px) 1fr;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(16, 20, 24, 0.08);
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.audit-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+.audit-value {
+  font-weight: 600;
+}
+
+#decisionStatus {
+  border-radius: 14px;
+}
+
 #pdfColumn {
   position: sticky;
   top: 92px;

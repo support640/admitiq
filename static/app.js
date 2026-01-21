@@ -789,6 +789,27 @@ function updateDecisionStatus(message, variant = "info") {
   box.textContent = message;
 }
 
+function updateDecisionAudit(decision) {
+  const audit = document.getElementById("decisionAudit");
+  if (!audit || !decision) return;
+  const fmt = (ts) => {
+    if (!ts) return "—";
+    const date = new Date(ts * 1000);
+    return date.toLocaleString();
+  };
+  const rows = [
+    { label: "Status", value: decision.status ? decision.status.replace("_", " ") : "—" },
+    { label: "Decision", value: decision.value ? decision.value.replace("_", " ") : "—" },
+    { label: "First submitted", value: decision.first_at ? `${fmt(decision.first_at)} · ${decision.first_by || "unknown"}` : "—" },
+    { label: "Last update", value: decision.last_at ? `${fmt(decision.last_at)} · ${decision.last_by || "unknown"}` : "—" },
+    { label: "Verified", value: decision.verified_at ? `${fmt(decision.verified_at)} · ${decision.verified_by || "unknown"}` : "—" },
+    { label: "Notes", value: decision.note || "—" },
+  ];
+  audit.innerHTML = rows.map((row) => (
+    `<div class="audit-row"><div class="audit-label">${esc(row.label)}</div><div class="audit-value">${esc(row.value)}</div></div>`
+  )).join("");
+}
+
 const decisionModalEl = document.getElementById("decisionModal");
 const decisionModal = decisionModalEl && window.bootstrap
   ? new window.bootstrap.Modal(decisionModalEl)
@@ -982,6 +1003,17 @@ document.addEventListener("click", (event) => {
         } else {
           updateDecisionStatus("Decision submitted for admin verification.", "info");
         }
+        updateDecisionAudit({
+          status: data.status,
+          value: data.decision,
+          first_at: data.submitted_at,
+          first_by: null,
+          last_at: data.submitted_at,
+          last_by: null,
+          verified_at: data.verified_at,
+          verified_by: data.verified_by,
+          note
+        });
       })
       .catch((err) => {
         console.error("Decision update failed", err);
@@ -1023,6 +1055,7 @@ if (reportDataEl && result) {
       try {
         renderResult(data);
         initPdfEvidence(data);
+        updateDecisionAudit(data?.decision || null);
         const decision = data?.decision || {};
         if (decision?.status === "pending_admin") {
           updateDecisionStatus("Decision pending admin verification.", "info");

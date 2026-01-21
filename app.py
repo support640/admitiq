@@ -2,6 +2,7 @@ import os
 import re
 import json
 import logging
+import uuid
 from typing import Any
 from io import BytesIO
 from email.message import EmailMessage
@@ -30,6 +31,33 @@ from authlib.integrations.flask_client import OAuth
 load_dotenv()
 
 app = Flask(__name__)
+
+@app.before_request
+def attach_request_id():
+    request.request_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex
+
+@app.after_request
+def add_request_id(response):
+    response.headers["X-Request-Id"] = getattr(request, "request_id", "")
+    return response
+
+class RequestContextFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = getattr(request, "request_id", "-")
+        record.user_email = current_user_email()
+        record.org_id = current_user_org_id()
+        return True
+
+if not getattr(logging, "_admitiq_configured", False):
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter(
+        "%(levelname)s %(asctime)s [%(name)s] req=%(request_id)s user=%(user_email)s org=%(org_id)s %(message)s"
+    )
+    handler.setFormatter(formatter)
+    logging.getLogger().addHandler(handler)
+    logging.getLogger().setLevel(logging.INFO)
+    logging._admitiq_configured = True
+logging.getLogger().addFilter(RequestContextFilter())
 app.config["MAX_CONTENT_LENGTH"] = 45 * 1024 * 1024  # 45MB
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-change-me")
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=int(os.getenv("SESSION_LIFETIME_SECONDS", "3600")))
