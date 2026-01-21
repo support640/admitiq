@@ -589,7 +589,7 @@ def get_or_create_default_facility(org_id: int, name: str | None = None) -> Faci
     with SessionLocal() as session:
         existing_any = session.execute(
             select(Facility).where(Facility.org_id == org_id).order_by(Facility.id.asc())
-        ).scalar_one_or_none()
+        ).scalars().first()
         if existing_any:
             return existing_any
         facility_name = (name or "").strip() or "Main facility"
