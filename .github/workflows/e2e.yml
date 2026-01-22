@@ -53,11 +53,16 @@ jobs:
           SESSION_COOKIE_SECURE: "0"
           SECRET_KEY: "test-secret"
         run: |
-          python -m gunicorn app:app -k gevent -w 1 --timeout 120 --bind 127.0.0.1:5000 &
-          for i in {1..20}; do
-            curl -sSf http://127.0.0.1:5000/ >/dev/null && break
+          nohup python -m gunicorn app:app -k gevent -w 1 --timeout 120 --bind 127.0.0.1:5000 > server.log 2>&1 &
+          for i in {1..30}; do
+            if curl -sSf http://127.0.0.1:5000/ >/dev/null; then
+              exit 0
+            fi
             sleep 1
           done
+          echo "Server failed to start"
+          tail -n 200 server.log
+          exit 1
 
       - name: Run Playwright tests
         env:
