@@ -30,7 +30,8 @@ def test_reviewer_submit_and_admin_verify(page):
     login(page, REVIEWER_EMAIL, PASSWORD)
     page.get_by_role("link", name="View").first.click()
     page.get_by_role("button", name="Accept / Decline").click()
-    page.get_by_role("button", name="Accept").click()
+    page.locator("#decisionModal").wait_for(state="visible")
+    page.locator("#decisionModal").get_by_role("button", name="Accept").click()
     page.get_by_text("Decision submitted for admin verification.").wait_for()
 
     page.context.clear_cookies()
