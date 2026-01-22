@@ -37,3 +37,20 @@ alembic upgrade head
 ```
 python scripts/backfill_org_data.py
 ```
+
+## E2E Testing (Playwright)
+Install dev dependencies:
+```
+pip install -r requirements-dev.txt
+python -m playwright install chromium
+```
+
+Seed demo data:
+```
+python scripts/seed_demo_data.py
+```
+
+Run E2E tests:
+```
+pytest -m e2e
+```

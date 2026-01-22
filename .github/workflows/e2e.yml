@@ -1,0 +1,68 @@
+name: E2E Tests
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: admitiq
+          POSTGRES_PASSWORD: admitiq
+          POSTGRES_DB: admitiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U admitiq"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Install Playwright browsers
+        run: |
+          python -m playwright install --with-deps chromium
+
+      - name: Run migrations + seed demo data
+        env:
+          DATABASE_URL: postgresql+psycopg2://admitiq:admitiq@localhost:5432/admitiq_test
+        run: |
+          alembic upgrade head
+          python scripts/seed_demo_data.py
+
+      - name: Start app
+        env:
+          DATABASE_URL: postgresql+psycopg2://admitiq:admitiq@localhost:5432/admitiq_test
+          SESSION_COOKIE_SECURE: "0"
+          SECRET_KEY: "test-secret"
+        run: |
+          python -m gunicorn app:app -k gevent -w 1 --timeout 120 --bind 127.0.0.1:5000 &
+          for i in {1..20}; do
+            curl -sSf http://127.0.0.1:5000/ >/dev/null && break
+            sleep 1
+          done
+
+      - name: Run Playwright tests
+        env:
+          BASE_URL: http://127.0.0.1:5000
+          DEMO_ADMIN_EMAIL: admin@example.com
+          DEMO_PASSWORD: Password123!
+        run: |
+          pytest -m e2e
