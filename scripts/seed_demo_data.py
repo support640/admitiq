@@ -134,10 +134,12 @@ def main() -> None:
 
         admin_user = ensure_user(session, admin_email, "Demo Admin", demo_password, org.id, "admin")
         reviewer_user = ensure_user(session, reviewer_email, "Demo Reviewer", demo_password, org.id, "reviewer")
+        viewer_user = ensure_user(session, "viewer@example.com", "Demo Viewer", demo_password, org.id, "viewer")
 
         for facility in (main_facility, north_facility):
             ensure_user_facility(session, admin_user.id, facility.id)
             ensure_user_facility(session, reviewer_user.id, facility.id)
+            ensure_user_facility(session, viewer_user.id, facility.id)
 
         payload = {
             "patient_demographics": {"name": "John Doe"},
@@ -146,6 +148,13 @@ def main() -> None:
             "final_decision": "needs_review",
         }
         seed_report(session, org.id, main_facility.id, reviewer_email, payload)
+        payload_north = {
+            "patient_demographics": {"name": "Jane Smith"},
+            "referring_hospital": {"name": "North Valley"},
+            "payors": {"primary_source_field": "Primary Visit Coverage", "primary": "Medicare"},
+            "final_decision": "accept",
+        }
+        seed_report(session, org.id, north_facility.id, reviewer_email, payload_north)
 
 
 if __name__ == "__main__":

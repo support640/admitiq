@@ -69,6 +69,7 @@ jobs:
         env:
           BASE_URL: http://127.0.0.1:5000
           DEMO_ADMIN_EMAIL: admin@example.com
+          DEMO_REVIEWER_EMAIL: reviewer@example.com
           DEMO_PASSWORD: Password123!
         run: |
-          pytest -m e2e
+          pytest -m e2e -v -s
