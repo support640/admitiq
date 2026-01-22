@@ -3666,6 +3666,11 @@ def index():
     facility_rollups = []
     selected_facility_id = None
     decision_counts = None
+    page_num = 1
+    page_size_num = 20
+    total_pages = 1
+    total_reports = 0
+    avg_org_response = None
     org_id = current_user_org_id()
     if org_id:
         raw_facility_id = request.args.get("facility") or ""
