@@ -14,11 +14,11 @@ jobs:
         env:
           POSTGRES_USER: admitiq
           POSTGRES_PASSWORD: admitiq
-          POSTGRES_DB: admitiq_test
+          POSTGRES_DB: admitiq
         ports:
           - 5432:5432
         options: >-
-          --health-cmd="pg_isready -U admitiq"
+          --health-cmd="pg_isready -U admitiq -d admitiq"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
@@ -42,14 +42,14 @@ jobs:
 
       - name: Run migrations + seed demo data
         env:
-          DATABASE_URL: postgresql+psycopg2://admitiq:admitiq@localhost:5432/admitiq_test
+          DATABASE_URL: postgresql+psycopg2://admitiq:admitiq@localhost:5432/admitiq
         run: |
           alembic upgrade head
           python scripts/seed_demo_data.py
 
       - name: Start app
         env:
-          DATABASE_URL: postgresql+psycopg2://admitiq:admitiq@localhost:5432/admitiq_test
+          DATABASE_URL: postgresql+psycopg2://admitiq:admitiq@localhost:5432/admitiq
           SESSION_COOKIE_SECURE: "0"
           SECRET_KEY: "test-secret"
           OPENAI_API_KEY: "test-key"
