@@ -3844,6 +3844,20 @@ def contact():
         support_email=SUPPORT_EMAIL,
     )
 
+@app.get("/changelog")
+def changelog():
+    changelog_path = os.path.join(app.root_path, "CHANGELOG.md")
+    try:
+        with open(changelog_path, "r", encoding="utf-8") as handle:
+            changelog_text = handle.read().strip()
+    except FileNotFoundError:
+        changelog_text = "Changelog is not available."
+    return render_template(
+        "changelog.html",
+        user=session.get("user"),
+        changelog_text=changelog_text,
+    )
+
 @app.get("/diagnostics/openai")
 @login_required
 @role_required("admin")

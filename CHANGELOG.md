@@ -1,0 +1,116 @@
+# Changelog
+
+All notable changes to AdmitIQ in reverse chronological order are listed below.
+
+- 2026-01-21 (6230f43): Fix database issue.
+- 2026-01-21 (aef658b): Fix tests.
+- 2026-01-21 (fcef5ed): Fix tests.
+- 2026-01-21 (b16e398): Fix tests.
+- 2026-01-21 (fdcd74e): Fix tests.
+- 2026-01-21 (f5c9af7): Fix tests.
+- 2026-01-21 (a771433): Create test framework.
+- 2026-01-21 (1f34ae2): Bug fix.
+- 2026-01-21 (e3ec1d6): Update auditing.
+- 2026-01-21 (ffbda95): Fix logger issue.
+- 2026-01-21 (040ce9f): Fix logger issue.
+- 2026-01-21 (bb321f3): Decision audits.
+- 2026-01-21 (58857ac): Fix Alembic error.
+- 2026-01-21 (8d48636): Fix Alembic error.
+- 2026-01-21 (37dec1c): Update for migrations.
+- 2026-01-20 (aca3d01): Fix database error.
+- 2026-01-20 (1807334): Update admin comments.
+- 2026-01-20 (cb13efd): Bug fix.
+- 2026-01-20 (d27ac32): Bug fix.
+- 2026-01-20 (10ff503): Large update.
+- 2026-01-20 (b7d0230): Update organizational settings.
+- 2026-01-20 (efc882b): Add facility seeding script.
+- 2026-01-20 (80a3572): Facility and org updates.
+- 2026-01-19 (43bf4e3): Update landing page.
+- 2026-01-19 (afc1e1b): Remove confidence display.
+- 2026-01-19 (756a364): Update confidence scoring.
+- 2026-01-19 (6d295e7): Update error pages.
+- 2026-01-19 (c324e55): Update decision buttons.
+- 2026-01-19 (52f04ba): Fix sticky PDF layout.
+- 2026-01-19 (d6047c6): Make PDF panel sticky.
+- 2026-01-18 (0e561b9): Update timestamps to UTC.
+- 2026-01-18 (5b74ef9): Update audit logging.
+- 2026-01-18 (2313433): Fix CORS for AWS URL.
+- 2026-01-18 (bf4e4c1): Update pdf.js CDN.
+- 2026-01-18 (1305f0b): Fix database issue.
+- 2026-01-18 (66c5819): Add PDF feature.
+- 2026-01-17 (bbf28b3): Org admin revamp.
+- 2026-01-17 (ec38907): Fix report bug.
+- 2026-01-17 (bb174a8): Add logging for report error.
+- 2026-01-17 (bcd940e): Fix report bug.
+- 2026-01-17 (52dd856): Condense decision card.
+- 2026-01-17 (823453b): Merge decision cards.
+- 2026-01-17 (af96156): Update decision card.
+- 2026-01-17 (9020d3d): Update report detail page.
+- 2026-01-17 (526c572): Update dashboard page.
+- 2026-01-17 (67c861a): Update needs review text.
+- 2026-01-17 (65b3671): Move report table.
+- 2026-01-17 (4c76fc8): Remove reports page.
+- 2026-01-17 (704078f): Update dashboard page.
+- 2026-01-17 (2fde533): Add John to demo org.
+- 2026-01-17 (bd6d763): Update global admin.
+- 2026-01-17 (f63f907): Admin/org restructuring.
+- 2026-01-17 (656aa8b): Post-processing for evidence pages.
+- 2026-01-17 (adc86ce): Add atomic evidence collection.
+- 2026-01-17 (3982f67): Empty push (no changes).
+- 2026-01-17 (6172247): Empty push (no changes).
+- 2026-01-17 (4e25187): Empty push (no changes).
+- 2026-01-16 (6616ece): Create demo integrations page.
+- 2026-01-16 (1b44d25): Add DB backup script and S3 backup.
+- 2026-01-15 (d15568c): Remove Sentry test endpoint.
+- 2026-01-15 (2ec0269): Add Sentry test endpoint.
+- 2026-01-15 (6a1d5ec): Add Sentry monitoring.
+- 2026-01-15 (1cbbb29): Update cookie SameSite setting.
+- 2026-01-15 (84c7495): Fix previous commit.
+- 2026-01-15 (61da9aa): Harden nginx with fail2ban limit-req bans and deploy support.
+- 2026-01-15 (8592b91): Nginx autodeploy and security updates.
+- 2026-01-15 (950b3a2): Add job analysis DB for streaming.
+- 2026-01-14 (6cb7e82): Add app.py.
+- 2026-01-14 (a7d7e66): Update AWS script.
+- 2026-01-10 (d2d6263): Update analysis for completed meds.
+- 2026-01-10 (606462a): Update IVs.
+- 2026-01-10 (d69802b): Update IV.
+- 2026-01-10 (084b174): Add delete report function for global admin.
+- 2026-01-10 (a92b609): Add delete report function for global admin.
+- 2026-01-10 (d79dacd): Add delete report function.
+- 2026-01-10 (a9bc2c2): Update taglines.
+- 2026-01-10 (ffb2024): Add slider.
+- 2026-01-10 (13bb97e): Update landing from feedback.
+- 2026-01-10 (5698179): Optimize landing.
+- 2026-01-10 (fc95fa3): Add how it works.
+- 2026-01-10 (d53d8ee): Contact page.
+- 2026-01-08 (1584c42): Update referral process count.
+- 2026-01-08 (d3ee6bc): Update logo and company name.
+- 2026-01-08 (3fbf13a): Add logo.
+- 2026-01-06 (55f0040): Add qualifying stay logic.
+- 2026-01-05 (e6c1485): Update app.py.
+- 2026-01-04 (44c1c90): Update gender fields.
+- 2026-01-04 (1a89f20): Update admin role.
+- 2026-01-04 (35f0e76): Add diagnostics.
+- 2026-01-04 (b0d82dc): Update logging.
+- 2026-01-04 (b22f63f): Empty push (no changes).
+- 2026-01-04 (ab31263): Add dialysis section.
+- 2026-01-04 (3835774): Add wound care section.
+- 2026-01-04 (72670d8): Add files.
+- 2025-12-26 (07fa704): Update UI.
+- 2025-12-24 (7113ab1): Harden session cookies for OAuth.
+- 2025-12-24 (a2a2841): Fix request context in background jobs.
+- 2025-12-24 (474b771): Add delete option to admin users.
+- 2025-12-24 (44a5ee1): Add global admin user management page.
+- 2025-12-24 (9c647b8): Force global admin active status.
+- 2025-12-24 (9f6da89): Update (unspecified).
+- 2025-12-24 (5e4acda): Add org approval workflow and global admin queue.
+- 2025-12-24 (211c7c6): Add org-scoped RBAC foundation.
+- 2025-12-24 (cbdc72a): Add lockout, reauth, log redaction, and audit logs.
+- 2025-12-24 (4a0e4b9): Auth updates.
+- 2025-12-24 (4fa6253): Pin Python 3.12 for psycopg2 compatibility.
+- 2025-12-24 (a399bb0): Use SQLAlchemy for persistent reports.
+- 2025-12-24 (8dcfd10): Fix high-cost meds UI duplication and badge rendering.
+- 2025-12-24 (9ab982a): Fix SSE streaming on Heroku.
+- 2025-12-22 (d942d7f): Add spacing tweak.
+- 2025-12-22 (df28afd): Add Heroku Procfile and gunicorn.
+- 2025-12-22 (4ce9de4): Initial commit.
