@@ -3844,6 +3844,14 @@ def contact():
         support_email=SUPPORT_EMAIL,
     )
 
+@app.get("/security")
+def security():
+    return render_template(
+        "security.html",
+        user=session.get("user"),
+        support_email=SUPPORT_EMAIL,
+    )
+
 @app.get("/changelog")
 def changelog():
     changelog_path = os.path.join(app.root_path, "CHANGELOG.md")
