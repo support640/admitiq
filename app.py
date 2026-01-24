@@ -3844,6 +3844,22 @@ def contact():
         support_email=SUPPORT_EMAIL,
     )
 
+@app.get("/terms")
+def tos():
+    return render_template(
+        "tos.html",
+        user=session.get("user"),
+        support_email=SUPPORT_EMAIL,
+    )
+
+@app.get("/privacy")
+def privacy():
+    return render_template(
+        "privacy.html",
+        user=session.get("user"),
+        support_email=SUPPORT_EMAIL,
+    )
+
 @app.route("/security", methods=["GET", "POST"])
 def security():
     error = None
