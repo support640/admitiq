@@ -3852,6 +3852,10 @@ def tos():
         support_email=SUPPORT_EMAIL,
     )
 
+@app.get("/trust")
+def trust():
+    return redirect("https://trust.delve.co/sj-tech-llc")
+
 @app.get("/privacy")
 def privacy():
     return render_template(
