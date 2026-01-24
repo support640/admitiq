@@ -3844,12 +3844,47 @@ def contact():
         support_email=SUPPORT_EMAIL,
     )
 
-@app.get("/security")
+@app.route("/security", methods=["GET", "POST"])
 def security():
+    error = None
+    success = False
+    form = {"name": "", "email": "", "company": "", "details": ""}
+
+    if request.method == "POST":
+        form["name"] = (request.form.get("name") or "").strip()
+        form["email"] = (request.form.get("email") or "").strip()
+        form["company"] = (request.form.get("company") or "").strip()
+        form["details"] = (request.form.get("details") or "").strip()
+
+        if not form["name"] or not form["email"] or not form["details"]:
+            error = "Name, email, and details are required."
+        elif "@" not in form["email"]:
+            error = "Please enter a valid email address."
+        else:
+            subject = f"Security report: {form['name']}"
+            body = (
+                "New security report submission:\n\n"
+                f"Name: {form['name']}\n"
+                f"Email: {form['email']}\n"
+                f"Company: {form['company'] or 'n/a'}\n"
+                f"IP: {request.remote_addr or 'unknown'}\n\n"
+                "Details:\n"
+                f"{form['details']}\n"
+            )
+            sent = send_email(SUPPORT_EMAIL, subject, body, reply_to=form["email"])
+            if sent:
+                success = True
+                form = {"name": "", "email": "", "company": "", "details": ""}
+            else:
+                error = "We could not send your report right now. Please try again later."
+
     return render_template(
         "security.html",
         user=session.get("user"),
         support_email=SUPPORT_EMAIL,
+        error=error,
+        success=success,
+        form=form,
     )
 
 @app.get("/changelog")
