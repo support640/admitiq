@@ -101,3 +101,33 @@ class AnalysisJob(Base):
     error = Column(Text, nullable=True)
     created_at = Column(Integer, nullable=False)
     updated_at = Column(Integer, nullable=False)
+
+
+class Referral(Base):
+    __tablename__ = "referrals"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_system = Column(String, nullable=False, index=True)
+    source_id = Column(String, nullable=False, index=True)
+    org_id = Column(Integer, nullable=True, index=True)
+    status = Column(String, nullable=True)
+    intent = Column(String, nullable=True)
+    authored_on = Column(String, nullable=True)
+    patient_reference = Column(String, nullable=True)
+    requester_reference = Column(String, nullable=True)
+    last_updated = Column(String, nullable=True, index=True)
+    raw_json = Column(Text, nullable=False)
+    created_at = Column(Integer, nullable=False)
+    updated_at = Column(Integer, nullable=False)
+
+
+class IntegrationCursor(Base):
+    __tablename__ = "integration_cursors"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    integration_name = Column(String, nullable=False, unique=True)
+    last_run_at = Column(Integer, nullable=True)
+    last_success_at = Column(Integer, nullable=True)
+    high_water_mark = Column(String, nullable=True)
+    items_fetched = Column(Integer, nullable=True)
+    items_new = Column(Integer, nullable=True)
+    items_updated = Column(Integer, nullable=True)
+    last_error = Column(Text, nullable=True)

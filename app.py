@@ -27,6 +27,7 @@ import time
 import sqlite3
 from pypdf import PdfReader
 from authlib.integrations.flask_client import OAuth
+from authlib.jose import JsonWebKey, jwt
 
 load_dotenv()
 
@@ -359,6 +360,268 @@ def mask_api_key(key: str) -> str:
         return "***"
     return f"{key[:7]}...{key[-4:]}"
 
+def normalize_private_key(pem: str) -> str:
+    if not pem:
+        return ""
+    if "\\n" in pem and "-----BEGIN" in pem:
+        return pem.replace("\\n", "\n")
+    return pem
+
+def epic_env_value(name: str, env_name: str) -> str:
+    if env_name == "prod":
+        return os.getenv(f"EPIC_PROD_{name}", "").strip() or os.getenv(f"EPIC_{name}", "").strip()
+    return os.getenv(f"EPIC_NONPROD_{name}", "").strip() or os.getenv(f"EPIC_{name}", "").strip()
+
+def resolve_epic_env() -> str:
+    raw = os.getenv("EPIC_ENV", "nonprod").strip().lower()
+    if raw in ("prod", "production", "live"):
+        return "prod"
+    return "nonprod"
+
+def load_epic_private_key(env_name: str) -> JsonWebKey | None:
+    raw_key = epic_env_value("PRIVATE_KEY", env_name)
+    if not raw_key:
+        return None
+    pem = normalize_private_key(raw_key)
+    try:
+        return JsonWebKey.import_key(pem, {"kty": "RSA"})
+    except Exception:
+        app.logger.exception("Epic private key load failed for %s", env_name)
+        return None
+
+def epic_key_config(env_name: str) -> tuple[JsonWebKey | None, str | None]:
+    key = load_epic_private_key(env_name)
+    kid = epic_env_value("KID", env_name)
+    if not key or not kid:
+        return None, None
+    return key, kid
+
+def build_epic_jwks(env_name: str) -> dict[str, Any] | None:
+    key, kid = epic_key_config(env_name)
+    if not key or not kid:
+        return None
+    public_jwk = key.as_dict(is_private=False)
+    public_jwk["kid"] = kid
+    public_jwk["use"] = "sig"
+    public_jwk["alg"] = "RS256"
+    return {"keys": [public_jwk]}
+
+def epic_config(env_name: str) -> dict[str, Any] | None:
+    client_id = epic_env_value("CLIENT_ID", env_name)
+    token_endpoint = epic_env_value("TOKEN_ENDPOINT", env_name)
+    fhir_base_url = epic_env_value("FHIR_BASE_URL", env_name)
+    key, kid = epic_key_config(env_name)
+    if not client_id or not token_endpoint or not fhir_base_url or not key or not kid:
+        return None
+    scope = os.getenv("EPIC_SCOPE", "system/ServiceRequest.read system/Patient.read").strip()
+    org_id_raw = os.getenv("EPIC_ORG_ID", "").strip()
+    org_id = int(org_id_raw) if org_id_raw.isdigit() else None
+    return {
+        "client_id": client_id,
+        "token_endpoint": token_endpoint,
+        "fhir_base_url": fhir_base_url,
+        "private_key": key,
+        "kid": kid,
+        "scope": scope,
+        "org_id": org_id,
+        "env_name": env_name,
+    }
+
+def epic_client_assertion(config: dict[str, Any]) -> str:
+    now = int(time.time())
+    payload = {
+        "iss": config["client_id"],
+        "sub": config["client_id"],
+        "aud": config["token_endpoint"],
+        "exp": now + 300,
+        "jti": uuid4().hex,
+    }
+    header = {"alg": "RS256", "kid": config["kid"]}
+    token = jwt.encode(header, payload, config["private_key"])
+    return token.decode("utf-8") if isinstance(token, bytes) else token
+
+def epic_fetch_access_token(config: dict[str, Any]) -> str:
+    assertion = epic_client_assertion(config)
+    data = {
+        "grant_type": "client_credentials",
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": assertion,
+        "scope": config["scope"],
+    }
+    resp = REQUESTS_SESSION.post(
+        config["token_endpoint"],
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    access_token = payload.get("access_token")
+    if not access_token:
+        raise ValueError("Epic token response missing access_token")
+    return access_token
+
+def parse_fhir_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    raw = value.replace("Z", "+00:00") if value.endswith("Z") else value
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+def get_or_create_cursor(session_db, name: str) -> IntegrationCursor:
+    cursor = session_db.execute(
+        select(IntegrationCursor).where(IntegrationCursor.integration_name == name)
+    ).scalar_one_or_none()
+    if cursor:
+        return cursor
+    cursor = IntegrationCursor(integration_name=name)
+    session_db.add(cursor)
+    session_db.flush()
+    return cursor
+
+def upsert_referral(session_db, resource: dict[str, Any], org_id: int | None) -> str:
+    source_id = resource.get("id")
+    if not source_id:
+        return "skipped"
+    now_ts = int(time.time())
+    last_updated = (resource.get("meta") or {}).get("lastUpdated")
+    status = resource.get("status")
+    intent = resource.get("intent")
+    authored_on = resource.get("authoredOn")
+    patient_reference = (resource.get("subject") or {}).get("reference")
+    requester_reference = (resource.get("requester") or {}).get("reference")
+    raw_json = json.dumps(resource)
+    existing = session_db.execute(
+        select(Referral).where(
+            Referral.source_system == "epic",
+            Referral.source_id == source_id,
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.status = status
+        existing.intent = intent
+        existing.authored_on = authored_on
+        existing.patient_reference = patient_reference
+        existing.requester_reference = requester_reference
+        existing.last_updated = last_updated
+        existing.raw_json = raw_json
+        existing.updated_at = now_ts
+        return "updated"
+    referral = Referral(
+        source_system="epic",
+        source_id=source_id,
+        org_id=org_id,
+        status=status,
+        intent=intent,
+        authored_on=authored_on,
+        patient_reference=patient_reference,
+        requester_reference=requester_reference,
+        last_updated=last_updated,
+        raw_json=raw_json,
+        created_at=now_ts,
+        updated_at=now_ts,
+    )
+    session_db.add(referral)
+    return "new"
+
+def poll_epic_referrals_once() -> None:
+    env_name = resolve_epic_env()
+    config = epic_config(env_name)
+    if not config:
+        app.logger.warning("Epic poll skipped: missing configuration for %s", env_name)
+        return
+    cursor_name = f"epic_referral_poll_{env_name}"
+    now_ts = int(time.time())
+    items_fetched = 0
+    items_new = 0
+    items_updated = 0
+    max_updated_dt = None
+    max_updated_val = None
+
+    try:
+        access_token = epic_fetch_access_token(config)
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/fhir+json",
+        }
+        with SessionLocal() as session_db:
+            cursor = get_or_create_cursor(session_db, cursor_name)
+            cursor.last_run_at = now_ts
+            since = cursor.high_water_mark
+            if not since:
+                lookback_minutes = int(os.getenv("EPIC_POLL_LOOKBACK_MINUTES", "60"))
+                since_dt = datetime.now(timezone.utc) - timedelta(minutes=lookback_minutes)
+                since = since_dt.isoformat().replace("+00:00", "Z")
+            next_url = f"{config['fhir_base_url'].rstrip('/')}/ServiceRequest"
+            params = {
+                "_sort": "_lastUpdated",
+                "_count": os.getenv("EPIC_POLL_PAGE_SIZE", "100"),
+            }
+            if since:
+                params["_lastUpdated"] = f"ge{since}"
+
+            while next_url:
+                resp = REQUESTS_SESSION.get(next_url, headers=headers, params=params, timeout=30)
+                resp.raise_for_status()
+                bundle = resp.json()
+                for entry in (bundle.get("entry") or []):
+                    resource = entry.get("resource") or {}
+                    if not resource:
+                        continue
+                    items_fetched += 1
+                    result = upsert_referral(session_db, resource, config.get("org_id"))
+                    if result == "new":
+                        items_new += 1
+                    elif result == "updated":
+                        items_updated += 1
+                    last_updated = (resource.get("meta") or {}).get("lastUpdated")
+                    parsed = parse_fhir_timestamp(last_updated)
+                    if parsed and (max_updated_dt is None or parsed > max_updated_dt):
+                        max_updated_dt = parsed
+                        max_updated_val = last_updated
+                next_url = None
+                for link in (bundle.get("link") or []):
+                    if link.get("relation") == "next":
+                        next_url = link.get("url")
+                        break
+                params = None
+
+            cursor.last_success_at = now_ts
+            cursor.items_fetched = items_fetched
+            cursor.items_new = items_new
+            cursor.items_updated = items_updated
+            cursor.last_error = None
+            if max_updated_val:
+                cursor.high_water_mark = max_updated_val
+            session_db.commit()
+    except Exception as e:
+        app.logger.exception("Epic referral poll failed")
+        with SessionLocal() as session_db:
+            cursor = get_or_create_cursor(session_db, cursor_name)
+            cursor.last_run_at = now_ts
+            cursor.items_fetched = items_fetched
+            cursor.items_new = items_new
+            cursor.items_updated = items_updated
+            cursor.last_error = str(e)[:1000]
+            session_db.commit()
+
+def epic_poll_loop() -> None:
+    interval_minutes = max(1, int(os.getenv("EPIC_POLL_INTERVAL_MINUTES", "5")))
+    while True:
+        poll_epic_referrals_once()
+        time.sleep(interval_minutes * 60)
+
+def start_epic_poller() -> None:
+    if os.getenv("EPIC_POLL_ENABLED", "").strip() != "1":
+        return
+    if os.getenv("EPIC_POLL_RUNNER", "").strip() not in ("1", "true", "yes"):
+        app.logger.info("Epic poller disabled: EPIC_POLL_RUNNER not set")
+        return
+    thread = threading.Thread(target=epic_poll_loop, daemon=True, name="epic-referral-poller")
+    thread.start()
+
 DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", "")) or f"sqlite:///{REPORTS_DB}"
 engine_kwargs = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite:///"):
@@ -366,7 +629,7 @@ if DATABASE_URL.startswith("sqlite:///"):
 
 ENGINE = create_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(bind=ENGINE, autoflush=False, autocommit=False)
-from models import Base, Report, Facility, FacilitySettings, UserFacility, Organization, User, AuditLog, AnalysisJob
+from models import Base, Report, Facility, FacilitySettings, UserFacility, Organization, User, AuditLog, AnalysisJob, Referral, IntegrationCursor
 
 
 def get_or_create_org(name: str, status: str | None = None) -> Organization:
@@ -3790,6 +4053,20 @@ def index():
         total_reports=total_reports if org_id else 0,
     )
 
+@app.get("/.well-known/epic-jwks-nonprod.json")
+def epic_jwks_nonprod():
+    jwks = build_epic_jwks("nonprod")
+    if not jwks:
+        return jsonify({"error": "Epic JWKS not configured"}), 503
+    return jsonify(jwks)
+
+@app.get("/.well-known/epic-jwks-prod.json")
+def epic_jwks_prod():
+    jwks = build_epic_jwks("prod")
+    if not jwks:
+        return jsonify({"error": "Epic JWKS not configured"}), 503
+    return jsonify(jwks)
+
 @app.route("/contact", methods=["GET", "POST"])
 def contact():
     error = None
@@ -5287,6 +5564,8 @@ def report_view(report_id: int):
         report_id=report_id,
         user_role=current_user_role()
     )
+
+start_epic_poller()
 
 @app.errorhandler(400)
 def bad_request_error(error):
