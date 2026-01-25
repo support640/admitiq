@@ -470,7 +470,7 @@ def parse_fhir_timestamp(value: str | None) -> datetime | None:
     except ValueError:
         return None
 
-def get_or_create_cursor(session_db, name: str) -> IntegrationCursor:
+def get_or_create_cursor(session_db, name: str) -> "IntegrationCursor":
     cursor = session_db.execute(
         select(IntegrationCursor).where(IntegrationCursor.integration_name == name)
     ).scalar_one_or_none()
