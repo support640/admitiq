@@ -25,7 +25,7 @@ def main() -> int:
     converter = DocumentConverter()
     result = converter.convert(str(pdf_path))
     doc = getattr(result, "document", result)
-#
+
     if args.format == "markdown" and hasattr(doc, "export_to_markdown"):
         content = doc.export_to_markdown()
     elif args.format == "text" and hasattr(doc, "export_to_text"):
