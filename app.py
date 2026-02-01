@@ -559,6 +559,11 @@ def poll_epic_referrals_once() -> None:
                 "_sort": "_lastUpdated",
                 "_count": os.getenv("EPIC_POLL_PAGE_SIZE", "100"),
             }
+            patient_id = os.getenv("EPIC_POLL_PATIENT_ID", "").strip()
+            if patient_id:
+                if "/" in patient_id:
+                    patient_id = patient_id.rsplit("/", 1)[-1]
+                params["patient"] = patient_id
             if since:
                 params["_lastUpdated"] = f"ge{since}"
 
