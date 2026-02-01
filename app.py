@@ -128,6 +128,9 @@ DEMO_ADMIN_EMAILS = {e.strip().lower() for e in DEMO_ADMIN_EMAILS_RAW.split(",")
 DEMO_ORG_NAME = os.getenv("DEMO_ORG_NAME", "Demo Facility")
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "support@admitiq.io").strip()
 CONTACT_FROM_EMAIL = os.getenv("CONTACT_FROM_EMAIL", SUPPORT_EMAIL).strip()
+CONTACT_FORM_MIN_SECONDS = int(os.getenv("CONTACT_FORM_MIN_SECONDS", "3"))
+CONTACT_FORM_MAX_PER_HOUR = int(os.getenv("CONTACT_FORM_MAX_PER_HOUR", "5"))
+CONTACT_RATE_WINDOW_SECONDS = int(os.getenv("CONTACT_RATE_WINDOW_SECONDS", "3600"))
 
 OAUTH_REDIRECT_PATH = "/auth/callback"
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -264,6 +267,20 @@ def send_email(to_addr: str, subject: str, body: str, reply_to: str | None = Non
         return True
     except Exception:
         app.logger.exception("Contact email send failed.")
+        return False
+
+CONTACT_RATE_LOCK = threading.Lock()
+CONTACT_RATE_STATE: dict[tuple[str, str], list[float]] = {}
+
+def is_rate_limited(key: tuple[str, str], max_hits: int, window_seconds: int) -> bool:
+    now = time.time()
+    with CONTACT_RATE_LOCK:
+        hits = [ts for ts in CONTACT_RATE_STATE.get(key, []) if now - ts < window_seconds]
+        if len(hits) >= max_hits:
+            CONTACT_RATE_STATE[key] = hits
+            return True
+        hits.append(now)
+        CONTACT_RATE_STATE[key] = hits
         return False
 
 GEOCODE_CACHE_DB = os.getenv("GEOCODE_CACHE_DB", "geocode_cache.sqlite")
@@ -4077,17 +4094,48 @@ def contact():
     error = None
     success = False
     form = {"name": "", "email": "", "phone": "", "message": ""}
+    form_token = session.get("contact_form_token") or uuid.uuid4().hex
+    issued_at = int(session.get("contact_form_issued_at") or 0)
+    if not issued_at:
+        issued_at = int(time.time())
+    session["contact_form_token"] = form_token
+    session["contact_form_issued_at"] = issued_at
 
     if request.method == "POST":
         form["name"] = (request.form.get("name") or "").strip()
         form["email"] = (request.form.get("email") or "").strip()
         form["phone"] = (request.form.get("phone") or "").strip()
         form["message"] = (request.form.get("message") or "").strip()
+        honeypot = (request.form.get("website") or "").strip()
+        posted_token = (request.form.get("contact_token") or "").strip()
+        client_ip = request.remote_addr or "unknown"
+        too_fast = (time.time() - issued_at) < max(CONTACT_FORM_MIN_SECONDS, 0)
+        too_many = client_ip != "unknown" and is_rate_limited(
+            ("contact", client_ip),
+            max(CONTACT_FORM_MAX_PER_HOUR, 1),
+            max(CONTACT_RATE_WINDOW_SECONDS, 60),
+        )
+        token_mismatch = not posted_token or posted_token != form_token
 
-        if not form["name"] or not form["email"] or not form["message"]:
+        if honeypot or token_mismatch or too_fast or too_many:
+            app.logger.warning(
+                "Blocked contact submission ip=%s honeypot=%s token_mismatch=%s too_fast=%s too_many=%s",
+                client_ip,
+                bool(honeypot),
+                token_mismatch,
+                too_fast,
+                too_many,
+            )
+            success = True
+            form = {"name": "", "email": "", "phone": "", "message": ""}
+        elif not form["name"] or not form["email"] or not form["message"]:
             error = "Name, email, and message are required."
         elif "@" not in form["email"]:
             error = "Please enter a valid email address."
+        elif len(form["message"]) < 10:
+            error = "Please add a bit more detail to your message."
+        elif len(form["message"]) > 4000:
+            error = "Message is too long. Please keep it under 4,000 characters."
         else:
             support_subject = f"AdmitIQ contact form: {form['name']}"
             support_body = (
@@ -4117,12 +4165,17 @@ def contact():
             else:
                 error = "We could not send your message right now. Please try again later."
 
+        form_token = uuid.uuid4().hex
+        session["contact_form_token"] = form_token
+        session["contact_form_issued_at"] = int(time.time())
+
     return render_template(
         "contact.html",
         user=session.get("user"),
         error=error,
         success=success,
         form=form,
+        form_token=form_token,
         support_email=SUPPORT_EMAIL,
     )
 

@@ -60,6 +60,11 @@
             {% endif %}
 
             <form method="post" class="mt-3">
+              <input type="hidden" name="contact_token" value="{{ form_token }}">
+              <div aria-hidden="true" style="position:absolute; left:-10000px; top:auto; width:1px; height:1px; overflow:hidden;">
+                <label for="website">Website</label>
+                <input id="website" class="form-control" type="text" name="website" tabindex="-1" autocomplete="off">
+              </div>
               <div class="mb-3">
                 <label class="form-label">Name</label>
                 <input class="form-control" type="text" name="name" value="{{ form.name }}" required>
